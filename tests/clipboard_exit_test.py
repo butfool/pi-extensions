@@ -105,8 +105,11 @@ def prepare() -> tuple[Path, Path]:
     for name in ("models.json", "auth.json"):
         shutil.copy(SOURCE_AGENT_DIR / name, agent_dir / name)
     work_dir = Path(tempfile.mkdtemp(prefix="pi-copy-resume-work-"))
+    # Default to this working tree; point PI_COPY_RESUME_INSTALL_SOURCE at a
+    # published package, such as npm:@butcool/pi-copy-resume, to exercise that one.
+    source = os.environ.get("PI_COPY_RESUME_INSTALL_SOURCE", str(PACKAGE_ROOT))
     install = subprocess.run(
-        ["pi", "install", str(PACKAGE_ROOT)],
+        ["pi", "install", source],
         cwd=work_dir,
         env={**os.environ, "PI_CODING_AGENT_DIR": str(agent_dir)},
         capture_output=True,

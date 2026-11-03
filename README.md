@@ -40,6 +40,13 @@ uv run --with pexpect python tests/clipboard_exit_test.py
 
 The end-to-end script needs `models.json` and `auth.json` in `~/.pi/agent`, network access for one model turn per case, and it overwrites the system clipboard while it runs. It starts the real TUI in a temporary agent directory with this package installed, quits it, and compares the clipboard against the resume line Pi printed.
 
+Two variables change what that script runs against:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `PI_COPY_RESUME_TEST_MODEL` | `owner/o-minimax-m3.1-flash` | The model every case prompts |
+| `PI_COPY_RESUME_INSTALL_SOURCE` | this working tree | Passed to `pi install`, so `npm:@butcool/pi-copy-resume@0.1.1` exercises the published tarball |
+
 ## Release
 
 Pushing to `main` publishes through npm trusted publishing (OIDC) with provenance; the repository holds no token. A push only publishes when the version in `package.json` is not on the registry yet:
