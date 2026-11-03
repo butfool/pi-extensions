@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.1] - 2026-11-03
+
+- Publish through npm trusted publishing, so the release carries a provenance statement.
+
 ## [0.1.0] - 2026-11-03
 
 First release.

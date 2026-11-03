@@ -1,6 +1,6 @@
 {
   "name": "@butcool/pi-copy-resume",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Copy the `pi --session <id>` resume command to the clipboard when Pi exits",
   "type": "module",
   "license": "MIT",
