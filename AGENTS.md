@@ -21,6 +21,6 @@
 
 ## 发布
 
-- 推送到 `main` 触发 `.github/workflows/publish.yml`：遍历 `pi-*` workspace，依次执行 typecheck、test，版本未发布时执行 `npm publish --workspace <dir> --access public`。
+- 推送到 `main` 触发 `.github/workflows/publish.yml`：遍历 `pi-*` workspace，依次执行 typecheck 与 test（无 test 脚本的跳过，`pi-model-picker` 的 TUI 测试不在 CI 运行），版本未发布时执行 `npm publish --workspace <dir> --access public`。
 - 发布使用 npm Trusted Publishing（GitHub Actions OIDC，无 `NODE_AUTH_TOKEN`）。每个已发布包在 npmjs.com 的 trusted publisher 必须绑定仓库 `butfool/pi-extensions`、workflow 文件 `publish.yml`；修改 workflow 文件名或迁移仓库后需逐包更新，否则发布返回 401。
-- 新插件首次发布前需要先在 npm 创建包，之后才能配置 trusted publisher。
+- 新插件首次发布前需要先手动发布到 npm 创建包（工作流会跳过尚未出现在 npm 的包），之后才能配置 trusted publisher，再由工作流发布后续版本。

@@ -31,9 +31,16 @@ jobs:
             [ -f "$dir/package.json" ] || continue
             echo "== $dir"
             npm run typecheck --workspace "$dir" --if-present
-            npm run test --workspace "$dir" --if-present
+            if [ "$dir" != "pi-model-picker" ]; then
+              # pi-model-picker's test drives the interactive TUI in a pseudo-terminal; its previous publish workflow ran typecheck only.
+              npm run test --workspace "$dir" --if-present
+            fi
             name=$(node -p "require('./$dir/package.json').name")
             version=$(node -p "require('./$dir/package.json').version")
+            if ! npm view "$name" version >/dev/null 2>&1; then
+              echo "$name is not on npm yet; skipping first publish"
+              continue
+            fi
             if npm view "$name@$version" version >/dev/null 2>&1; then
               echo "$name@$version is already published; skipping"
               continue
