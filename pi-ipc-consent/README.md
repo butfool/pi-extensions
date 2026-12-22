@@ -1,6 +1,6 @@
 # pi-ipc-consent
 
-A script running inside a Pi session can ask the operator for consent and block until the answer comes back. The answer returns to the script, not to the model.
+A script running inside a Pi session can ask the operator for consent and block until the answer comes back. The answer returns to the script, not to the model; the transcript also shows a display-only entry with the answer, which never enters the model's context.
 
 ## How a script asks
 
@@ -10,21 +10,35 @@ Pi injects `PI_SESSION_ID` into every command its shell tools run. The socket fo
 ~/.cache/pi-ipc-consent/consent-$PI_SESSION_ID.sock
 ```
 
-Send one JSON line and half-close the write side. The extension answers with one JSON line and closes the connection.
+Send one JSON line and leave the connection open. The extension answers with one JSON line and closes the connection. Do not half-close the write side: on a macOS unix socket, `shutdown(SHUT_WR)` makes the local read return EOF before the answer arrives.
 
 ```json
-{"requestId": "7f3a", "sessionId": "<PI_SESSION_ID>", "title": "Run production query", "message": "SELECT Id FROM corporation_info WHERE Id = 137\nsource: bj_esop_rds  basename: esop", "payloadHash": "sha256:<hex>"}
+{
+  "requestId": "7f3a",
+  "sessionId": "<PI_SESSION_ID>",
+  "title": "Run production query",
+  "message": "SELECT Id FROM corporation_info WHERE Id = 137\nsource: bj_esop_rds  basename: esop",
+  "options": [
+    { "label": "Run", "description": "Send this SQL to the production database" },
+    { "label": "Refuse", "description": "Do not run it; the script exits" }
+  ],
+  "payloadHash": "sha256:<hex>"
+}
 ```
 
 ```json
-{"requestId": "7f3a", "allow": true, "payloadHash": "sha256:<hex>"}
+{"requestId": "7f3a", "option": "Run", "payloadHash": "sha256:<hex>"}
 ```
 
-`payloadHash` is echoed back unchanged, so the script can check that the consent covers the exact payload it is about to send. The dialog times out after 120 seconds; a timeout, Escape, or a cancelled dialog all answer `allow: false`. A connection that cannot be opened means no consent.
+`title`, `message`, and `options` are the caller's. `options` holds 2 to 8 entries; each `label` is unique and at most 60 characters, and `description` is optional. `option` in the reply is the chosen label, or `null` when the operator presses Escape, the dialog times out after 120 seconds, or the request is rejected. A rejected request still carries the `requestId` the caller sent, with an empty `payloadHash`. `payloadHash` is echoed back unchanged on an accepted request, so the script can check that the consent covers the exact payload it is about to send. A connection that cannot be opened means no consent.
 
 ## What the operator sees
 
-A confirmation dialog whose title is `<project> · <session id, first 8> · <title>` and whose body is the `message`. The terminal reports the wait as a permission prompt.
+A panel in the input area, not a yes/no prompt. The first line says an external script is waiting and shows the seconds left. Under it is the project name and the first eight characters of the session id, then the caller's title, then the message, then the options with their descriptions. The selector keys move and confirm (`tui.select.up`, `tui.select.down`, `tui.select.confirm`, `tui.select.cancel`, so a remap applies), and the option's number chooses it directly. The hint line shows the keys currently bound. The terminal reports the wait as a permission prompt.
+
+The message is rendered as markdown, so a caller that puts its statement in a ```sql fence gets the transcript's own syntax highlighting; long code lines wrap at the panel width. The message area is as tall as the terminal allows instead of a fixed row count, so a long SQL is shown whole on a normal screen. A message taller than the panel scrolls with `tui.select.pageUp`/`pageDown`; the title row shows the visible slice (`3–14/40`), and the hint names those keys only while there is something to scroll. On a terminal too short for the full frame the panel drops its divider and blank rows rather than squeezing the message under four rows.
+
+The panel is drawn only in the TUI. In any other mode the reply is `option: null`. After the panel closes, the transcript shows the decision in full inside a rounded border, laid out like the panel: the title and answer (`外部脚本确认 · <title> → <option>`, or `未授权`), project, session and request id, working directory, the caller's message rendered as markdown, every option with the chosen one marked, and the payload hash. The entry is stored as a custom session entry, so it stays out of the model's context.
 
 ## What it does not do
 

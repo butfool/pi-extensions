@@ -1,10 +1,17 @@
 {
   "name": "@butcool/pi-ipc-consent",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "description": "Ask the operator for consent on behalf of a script running inside the current Pi session",
   "type": "module",
   "license": "MIT",
   "author": "butfool",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/butfool/pi-extensions.git",
+    "directory": "pi-ipc-consent"
+  },
+  "homepage": "https://github.com/butfool/pi-extensions/tree/main/pi-ipc-consent#readme",
+  "bugs": "https://github.com/butfool/pi-extensions/issues",
   "keywords": [
     "pi-package",
     "pi-extension",
@@ -26,10 +33,12 @@
     ]
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=1.7.0"
+    "@earendil-works/pi-coding-agent": ">=1.7.0",
+    "@earendil-works/pi-tui": "*"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "^1.7.0",
+    "@earendil-works/pi-tui": "*",
     "@types/node": "^26.6.6",
     "typescript": "^7.0.2"
   },

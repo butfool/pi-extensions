@@ -9,13 +9,14 @@
     "skills",
     "autocomplete"
   ],
-  "homepage": "https://github.com/butfool/pi-inline-skills#readme",
-  "bugs": "https://github.com/butfool/pi-inline-skills/issues",
+  "homepage": "https://github.com/butfool/pi-extensions/tree/main/pi-inline-skills#readme",
+  "bugs": "https://github.com/butfool/pi-extensions/issues",
   "license": "MIT",
   "author": "butfool",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/butfool/pi-inline-skills.git"
+    "url": "git+https://github.com/butfool/pi-extensions.git",
+    "directory": "pi-inline-skills"
   },
   "files": [
     "index.ts",

@@ -10,13 +10,14 @@
     "diagram",
     "image-viewer"
   ],
-  "homepage": "https://github.com/butfool/pi-mermaid-open#readme",
-  "bugs": "https://github.com/butfool/pi-mermaid-open/issues",
+  "homepage": "https://github.com/butfool/pi-extensions/tree/main/pi-mermaid-open#readme",
+  "bugs": "https://github.com/butfool/pi-extensions/issues",
   "license": "MIT",
   "author": "butfool",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/butfool/pi-mermaid-open.git"
+    "url": "git+https://github.com/butfool/pi-extensions.git",
+    "directory": "pi-mermaid-open"
   },
   "files": [
     "src/**/*.ts",

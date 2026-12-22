@@ -7,10 +7,11 @@
   "author": "butfool",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/butfool/pi-copy-resume.git"
+    "url": "git+https://github.com/butfool/pi-extensions.git",
+    "directory": "pi-copy-resume"
   },
-  "homepage": "https://github.com/butfool/pi-copy-resume#readme",
-  "bugs": "https://github.com/butfool/pi-copy-resume/issues",
+  "homepage": "https://github.com/butfool/pi-extensions/tree/main/pi-copy-resume#readme",
+  "bugs": "https://github.com/butfool/pi-extensions/issues",
   "keywords": [
     "pi-package",
     "pi-extension",

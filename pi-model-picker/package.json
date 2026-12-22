@@ -7,11 +7,12 @@
   "author": "butfool",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/butfool/pi-model-picker.git"
+    "url": "git+https://github.com/butfool/pi-extensions.git",
+    "directory": "pi-model-picker"
   },
-  "homepage": "https://github.com/butfool/pi-model-picker#readme",
+  "homepage": "https://github.com/butfool/pi-extensions/tree/main/pi-model-picker#readme",
   "bugs": {
-    "url": "https://github.com/butfool/pi-model-picker/issues"
+    "url": "https://github.com/butfool/pi-extensions/issues"
   },
   "keywords": [
     "pi-package",

@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.4.0] - 2026-12-21
+
+- After the panel closes, the transcript shows the decision in full inside a rounded border, laid out like the panel: title and answer, project, session and request id, working directory, the caller's message as markdown, every option with the chosen one marked, and the payload hash. It is stored as a custom session entry, so it never enters the model's context.
+
+## [0.3.0] - 2026-12-21
+
+- The message is rendered as markdown through pi-tui (`Markdown`), so a caller that puts its statement in a ```sql fence gets the transcript's own syntax highlighting; long code lines wrap at the panel width.
+- The message area is as tall as the terminal allows instead of a fixed 12 rows, so a long SQL is shown whole on a normal screen.
+- A message taller than the panel scrolls with `tui.select.pageUp`/`pageDown`; the title row shows the visible slice (`3–14/40`), and the hint names those keys only while there is something to scroll.
+- On a terminal too short for the full frame the panel drops its divider and blank rows rather than squeezing the message under four rows.
+- A rejected request still carries the caller's `requestId`, with an empty `payloadHash`.
+
+## [0.2.0] - 2026-12-10
+
+- The caller supplies the title, the detail, and the options. The reply is the chosen label, or null when the operator cancels or the dialog times out.
+- The panel names the session, shows the request, and puts each option's consequence under its label.
+
 ## [0.1.0] - 2026-12-10
 
 - Ask the operator for consent over a per-session unix socket, so a script running inside a Pi session can block on the operator's answer before it acts.

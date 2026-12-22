@@ -1,0 +1,22 @@
+{
+  "name": "pi-extensions",
+  "private": true,
+  "description": "Pi coding agent extensions by butfool",
+  "license": "MIT",
+  "author": "butfool",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/butfool/pi-extensions.git"
+  },
+  "type": "module",
+  "workspaces": [
+    "pi-*"
+  ],
+  "scripts": {
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -7,10 +7,11 @@
   "author": "butfool",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/butfool/pi-clone-window.git"
+    "url": "git+https://github.com/butfool/pi-extensions.git",
+    "directory": "pi-clone-window"
   },
-  "homepage": "https://github.com/butfool/pi-clone-window#readme",
-  "bugs": "https://github.com/butfool/pi-clone-window/issues",
+  "homepage": "https://github.com/butfool/pi-extensions/tree/main/pi-clone-window#readme",
+  "bugs": "https://github.com/butfool/pi-extensions/issues",
   "keywords": [
     "pi-package",
     "pi-extension",

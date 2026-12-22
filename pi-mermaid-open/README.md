@@ -2,7 +2,7 @@
 
 Find Mermaid diagrams that Pi left unrendered and open one in the system image viewer.
 
-This is a fork of [`@tifan/pi-mermaid-open`](https://github.com/tifandotme/pi-extensions/tree/master/packages/pi-mermaid-open), maintained at [`butfool/pi-mermaid-open`](https://github.com/butfool/pi-mermaid-open).
+This is a fork of [`@tifan/pi-mermaid-open`](https://github.com/tifandotme/pi-extensions/tree/master/packages/pi-mermaid-open), maintained at [`butfool/pi-extensions/pi-mermaid-open`](https://github.com/butfool/pi-extensions/tree/main/pi-mermaid-open).
 
 ## How it works
 

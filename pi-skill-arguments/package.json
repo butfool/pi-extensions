@@ -11,13 +11,14 @@
 		"argument-hint",
 		"autocomplete"
 	],
-	"homepage": "https://github.com/butfool/pi-skill-arguments#readme",
-	"bugs": "https://github.com/butfool/pi-skill-arguments/issues",
+	"homepage": "https://github.com/butfool/pi-extensions/tree/main/pi-skill-arguments#readme",
+	"bugs": "https://github.com/butfool/pi-extensions/issues",
 	"license": "MIT",
 	"author": "butfool",
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/butfool/pi-skill-arguments.git"
+		"url": "git+https://github.com/butfool/pi-extensions.git",
+		"directory": "pi-skill-arguments"
 	},
 	"files": [
 		"src",

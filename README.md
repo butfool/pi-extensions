@@ -1,0 +1,55 @@
+# pi-extensions
+
+A collection of [Pi](https://pi.dev) coding-agent extensions by butfool. Each extension lives in its own directory of this repository as an independent package with its own `package.json` (`pi.extensions`), README, CHANGELOG, and LICENSE.
+
+## Extensions
+
+| Extension | Description |
+| --- | --- |
+| `pi-clone-window` | Clone the current Pi session into a new Herdr tab, pane, or space, and show the tree of sessions it forked. |
+| `pi-copy-resume` | Copy the `pi --session <id>` resume command to the clipboard when Pi exits. |
+| `pi-inline-skills` | Invoke Pi skills anywhere in a prompt with `$name` or `/skill:name`. |
+| `pi-ipc-consent` | Ask the operator for consent on behalf of a script running inside the current Pi session. |
+| `pi-mermaid-open` | Find skipped Mermaid diagrams and open them in the system image viewer. |
+| `pi-model-picker` | Three-pane model picker for Pi: provider list, model list, and an inspector with per-model thinking levels. |
+| `pi-skill-arguments` | Claude Code style skill arguments for Pi: `argument-hint` in the input line and `$ARGUMENTS` placeholders. |
+
+Each extension's README lists its requirements, commands, and settings.
+
+## Install
+
+From a checkout of this repository, install an extension by pointing Pi at its directory:
+
+```bash
+pi install ./pi-clone-window
+```
+
+Or load it for a single run:
+
+```bash
+pi -e ./pi-clone-window
+```
+
+Directory installs load the working tree directly, so local edits take effect on `/reload` or restart.
+
+## Local development
+
+Install workspace dependencies once from the repository root:
+
+```bash
+npm install
+npm run typecheck
+npm run test
+```
+
+## Publishing
+
+Each extension is also published as an independent npm package (`@butcool/pi-*`) from its directory. Bump `version` in the extension's `package.json`, add a `CHANGELOG.md` entry, and push to `main`; `.github/workflows/publish.yml` checks and publishes any workspace whose version is not yet on npm.
+
+## Adding an extension
+
+1. Create a new `pi-<name>/` directory at the repository root with its own `package.json` declaring `pi.extensions`.
+2. Add `README.md`, `CHANGELOG.md`, and `LICENSE` inside that directory.
+3. Add a row to the table above.
+
+Repository conventions for agents and contributors are in `AGENTS.md`.
