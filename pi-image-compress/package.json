@@ -1,0 +1,59 @@
+{
+  "name": "pi-image-compress",
+  "version": "1.0.2",
+  "description": "Compress images entering a Pi session to WebP before they are stored in conversation history.",
+  "type": "module",
+  "license": "MIT",
+  "author": "butfool",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/butfool/pi-extensions.git",
+    "directory": "pi-image-compress"
+  },
+  "homepage": "https://github.com/butfool/pi-extensions/tree/main/pi-image-compress#readme",
+  "bugs": {
+    "url": "https://github.com/butfool/pi-extensions/issues"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi",
+    "pi-coding-agent",
+    "image",
+    "image-compression",
+    "webp",
+    "vision"
+  ],
+  "files": [
+    "index.ts",
+    "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "dependencies": {
+    "sharp": "^0.35.5"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "^1.5.0",
+    "@earendil-works/pi-coding-agent": "^1.5.0",
+    "@types/node": "^26.6.6",
+    "typescript": "^5.9.3"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test tests/compress.test.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

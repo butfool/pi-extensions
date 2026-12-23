@@ -10,7 +10,7 @@
 
 ## 本地开发与安装
 
-- 本地使用 `~/.pi/agent/settings.json` 的 `packages` 配置本地目录路径（相对 settings 文件，例如 `../../Code/OpenSource/pi-extensions/pi-clone-window`），不使用 `npm:@butcool/pi-*` 安装形式；改代码后 `/reload` 或重启 Pi 即生效。
+- 本地使用 `~/.pi/agent/settings.json` 的 `packages` 配置本地目录路径（相对 settings 文件，例如 `../../Code/Projects/pi-extensions/pi-clone-window`），不使用 `npm:@butcool/pi-*` 安装形式；改代码后 `/reload` 或重启 Pi 即生效。
 - 同一个插件不要同时配置 npm 安装和本地目录：Pi 按 npm 包名与本地绝对路径分别识别身份，两者同时存在会被当成两个包加载。
 - 根目录执行 `npm install` 安装所有 workspace 依赖；`npm run typecheck`、`npm run test` 遍历所有插件。
 

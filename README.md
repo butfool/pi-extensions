@@ -8,6 +8,7 @@ A collection of [Pi](https://pi.dev) coding-agent extensions by butfool. Each ex
 | --- | --- |
 | `pi-clone-window` | Clone the current Pi session into a new Herdr tab, pane, or space, and show the tree of sessions it forked. |
 | `pi-copy-resume` | Copy the `pi --session <id>` resume command to the clipboard when Pi exits. |
+| `pi-image-compress` | Compress images entering a Pi session to WebP before they are stored in conversation history. |
 | `pi-inline-skills` | Invoke Pi skills anywhere in a prompt with `$name` or `/skill:name`. |
 | `pi-ipc-consent` | Ask the operator for consent on behalf of a script running inside the current Pi session. |
 | `pi-mermaid-open` | Find skipped Mermaid diagrams and open them in the system image viewer. |
@@ -44,7 +45,7 @@ npm run test
 
 ## Publishing
 
-Each extension is also published as an independent npm package (`@butcool/pi-*`) from its directory. Bump `version` in the extension's `package.json`, add a `CHANGELOG.md` entry, and push to `main`; `.github/workflows/publish.yml` checks and publishes any workspace whose version is not yet on npm.
+Each extension is also published as an independent npm package (`@butcool/pi-*`, plus unscoped `pi-image-compress`) from its directory. Bump `version` in the extension's `package.json`, add a `CHANGELOG.md` entry, and push to `main`; `.github/workflows/publish.yml` checks and publishes any workspace whose version is not yet on npm.
 
 ## Adding an extension
 
