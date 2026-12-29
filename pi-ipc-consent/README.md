@@ -22,7 +22,8 @@ Send one JSON line and leave the connection open. The extension answers with one
     { "label": "Run", "description": "Send this SQL to the production database" },
     { "label": "Refuse", "description": "Do not run it; the script exits" }
   ],
-  "payloadHash": "sha256:<hex>"
+  "payloadHash": "sha256:<hex>",
+  "timeoutSeconds": -1
 }
 ```
 
@@ -30,11 +31,11 @@ Send one JSON line and leave the connection open. The extension answers with one
 {"requestId": "7f3a", "option": "Run", "payloadHash": "sha256:<hex>"}
 ```
 
-`title`, `message`, and `options` are the caller's. `options` holds 2 to 8 entries; each `label` is unique and at most 60 characters, and `description` is optional. `option` in the reply is the chosen label, or `null` when the operator presses Escape, the dialog times out after 120 seconds, or the request is rejected. A rejected request still carries the `requestId` the caller sent, with an empty `payloadHash`. `payloadHash` is echoed back unchanged on an accepted request, so the script can check that the consent covers the exact payload it is about to send. A connection that cannot be opened means no consent.
+`title`, `message`, and `options` are the caller's. `options` holds 2 to 8 entries; each `label` is unique and at most 60 characters, and `description` is optional. `timeoutSeconds` is optional: omit it for the 120-second default, pass `-1` to wait with no time limit, or a positive integer number of seconds. `option` in the reply is the chosen label, or `null` when the operator presses Escape, the dialog times out, or the request is rejected. A rejected request still carries the `requestId` the caller sent, with an empty `payloadHash`. `payloadHash` is echoed back unchanged on an accepted request, so the script can check that the consent covers the exact payload it is about to send. A connection that cannot be opened means no consent.
 
 ## What the operator sees
 
-A panel in the input area, not a yes/no prompt. The first line says an external script is waiting and shows the seconds left. Under it is the project name and the first eight characters of the session id, then the caller's title, then the message, then the options with their descriptions. The selector keys move and confirm (`tui.select.up`, `tui.select.down`, `tui.select.confirm`, `tui.select.cancel`, so a remap applies), and the option's number chooses it directly. The hint line shows the keys currently bound. The terminal reports the wait as a permission prompt.
+A panel in the input area, not a yes/no prompt. The first line says an external script is waiting and shows the seconds left, or `不限时` when the caller passed `-1`. Under it is the project name and the first eight characters of the session id, then the caller's title, then the message, then the options with their descriptions. The selector keys move and confirm (`tui.select.up`, `tui.select.down`, `tui.select.confirm`, `tui.select.cancel`, so a remap applies), and the option's number chooses it directly. The hint line shows the keys currently bound. The terminal reports the wait as a permission prompt.
 
 The message is rendered as markdown, so a caller that puts its statement in a ```sql fence gets the transcript's own syntax highlighting; long code lines wrap at the panel width. The message area is as tall as the terminal allows instead of a fixed row count, so a long SQL is shown whole on a normal screen. A message taller than the panel scrolls with `tui.select.pageUp`/`pageDown`; the title row shows the visible slice (`3–14/40`), and the hint names those keys only while there is something to scroll. On a terminal too short for the full frame the panel drops its divider and blank rows rather than squeezing the message under four rows.
 

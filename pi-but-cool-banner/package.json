@@ -1,0 +1,50 @@
+{
+  "name": "@butcool/pi-but-cool-banner",
+  "version": "0.3.4",
+  "description": "An animated But.Cool wordmark and project-local session history for Pi",
+  "type": "module",
+  "license": "MIT",
+  "author": "butfool",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/butfool/pi-extensions.git",
+    "directory": "pi-but-cool-banner"
+  },
+  "homepage": "https://github.com/butfool/pi-extensions/tree/main/pi-but-cool-banner#readme",
+  "bugs": "https://github.com/butfool/pi-extensions/issues",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi",
+    "banner",
+    "tui"
+  ],
+  "files": [
+    "src",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.11.0",
+    "@earendil-works/pi-tui": ">=1.11.0"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.11.0",
+    "@earendil-works/pi-tui": "^1.11.0",
+    "@types/node": "^26.6.6",
+    "typescript": "^7.0.2"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.ts"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}

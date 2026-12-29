@@ -1,0 +1,52 @@
+{
+  "name": "@butcool/pi-title-renamer",
+  "version": "0.1.0",
+  "description": "Automatically name Pi sessions from the conversation, with an English PascalCase terminal title and name",
+  "type": "module",
+  "license": "MIT",
+  "author": "butfool",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/butfool/pi-extensions.git",
+    "directory": "pi-title-renamer"
+  },
+  "homepage": "https://github.com/butfool/pi-extensions/tree/main/pi-title-renamer#readme",
+  "bugs": "https://github.com/butfool/pi-extensions/issues",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi",
+    "pi-coding-agent",
+    "title",
+    "session-name",
+    "herdr"
+  ],
+  "files": [
+    "src",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "^1.5.0",
+    "@earendil-works/pi-coding-agent": "^1.5.0",
+    "@types/node": "^26.6.6",
+    "typescript": "^7.0.2"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/naming.test.ts"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

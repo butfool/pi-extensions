@@ -6,6 +6,7 @@ A collection of [Pi](https://pi.dev) coding-agent extensions by butfool. Each ex
 
 | Extension | Description |
 | --- | --- |
+| `pi-but-cool-banner` | Show an animated But.Cool startup wordmark and recent named sessions from the current project. |
 | `pi-clone-window` | Clone the current Pi session into a new Herdr tab, pane, or space, and show the tree of sessions it forked. |
 | `pi-color-preview` | Draw inline TrueColor swatches for color literals in the transcript, with a `/colors` palette inspector and WCAG contrast tools. |
 | `pi-copy-resume` | Copy the `pi --session <id>` resume command to the clipboard when Pi exits. |
@@ -14,6 +15,7 @@ A collection of [Pi](https://pi.dev) coding-agent extensions by butfool. Each ex
 | `pi-ipc-consent` | Ask the operator for consent on behalf of a script running inside the current Pi session. |
 | `pi-mermaid-open` | Find skipped Mermaid diagrams and open them in the system image viewer. |
 | `pi-model-picker` | Three-pane model picker for Pi: provider list, model list, and an inspector with per-model thinking levels. |
+| `pi-multi-compact` | Multi-strategy context compaction: vision bitmap archives, LLM handoff briefings, mechanical shake checkpoints, and Pi's soft summary fallback. |
 | `pi-recap` | Inject a recap card into the transcript after a session sits idle, summarizing goal, latest change, verification, and next step. |
 | `pi-skill-arguments` | Claude Code style skill arguments for Pi: `argument-hint` in the input line and `$ARGUMENTS` placeholders. |
 | `pi-title-renamer` | Automatically name each Pi session from its conversation and apply the title to the terminal, session, and Herdr tab. |

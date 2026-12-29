@@ -10,7 +10,7 @@ import { basename } from "node:path";
 
 import { createConsentDialog } from "./dialog.ts";
 import { CONSENT_ENTRY_TYPE, createConsentEntryView, type ConsentRecord } from "./message.ts";
-import { closeConsentServer, CONSENT_TIMEOUT_MS, openConsentServer, type ConsentRequest } from "./socket.ts";
+import { closeConsentServer, consentTimeoutMs, openConsentServer, type ConsentRequest } from "./socket.ts";
 
 export default function piIpcConsent(pi: ExtensionAPI): void {
 	pi.registerEntryRenderer<ConsentRecord>(CONSENT_ENTRY_TYPE, (entry, _options, theme) =>
@@ -49,7 +49,7 @@ async function decide(pi: ExtensionAPI, ctx: ExtensionContext, request: ConsentR
 				title: request.title,
 				message: request.message,
 				options: request.options,
-				timeoutMs: CONSENT_TIMEOUT_MS,
+				timeoutMs: consentTimeoutMs(request.timeoutSeconds),
 			}),
 		{ blocked: { kind: "permission", message: request.title } },
 	);

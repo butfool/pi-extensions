@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.5.0] - 2026-12-22
+
+- The request line accepts an optional `timeoutSeconds`: omit it for the 120-second default, pass `-1` to wait without a time limit (the panel shows `不限时` and starts no countdown), or a positive integer number of seconds. Other values are rejected as an invalid request.
+
 ## [0.4.0] - 2026-12-21
 
 - After the panel closes, the transcript shows the decision in full inside a rounded border, laid out like the panel: title and answer, project, session and request id, working directory, the caller's message as markdown, every option with the chosen one marked, and the payload hash. It is stored as a custom session entry, so it never enters the model's context.
