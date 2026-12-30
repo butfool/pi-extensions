@@ -5,6 +5,7 @@ export type CompactionReason = "manual" | "threshold" | "overflow";
 export interface ModelCapabilities {
 	label: string;
 	vision: boolean;
+	codexRemote?: boolean;
 }
 
 export interface PlanCompactionInput {
@@ -41,7 +42,7 @@ export function parseInstructions(customInstructions: string | undefined): Parse
 	if (!isMethodName(candidate)) {
 		return { focus: trimmed };
 	}
-	if ((candidate === "shake" || candidate === "snapcompact") && rest) {
+	if ((candidate === "shake" || candidate === "snapcompact" || candidate === "remote") && rest) {
 		return {
 			mode: candidate,
 			error: `/compact ${candidate} does not take focus instructions`,
@@ -58,6 +59,9 @@ export function methodUnavailableReason(
 	method: MethodName,
 	input: Pick<PlanCompactionInput, "reason" | "model">,
 ): string | undefined {
+	if (method === "remote" && !input.model.codexRemote) {
+		return "requires a Codex subscription model via OpenAI or Magpie";
+	}
 	if (method === "snapcompact" && !input.model.vision) {
 		return `requires a vision-capable model (${input.model.label} cannot read images)`;
 	}

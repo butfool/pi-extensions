@@ -21,11 +21,13 @@ test("default chain keeps snapcompact for vision models and skips it for text mo
 	const config = cloneConfig(DEFAULT_CONFIG);
 	const visionPlan = buildCompactionPlan({ reason: "threshold", model: vision, config });
 	assert.deepEqual(visionPlan.order, ["snapcompact", "handoff", "shake", "soft"]);
-	assert.deepEqual(visionPlan.skipped, []);
+	assert.deepEqual(visionPlan.skipped.map((item) => item.method), ["remote"]);
+	const codex = buildCompactionPlan({ reason: "threshold", model: { ...vision, codexRemote: true }, config });
+	assert.deepEqual(codex.order, ["remote", "snapcompact", "handoff", "shake", "soft"]);
 
 	const textPlan = buildCompactionPlan({ reason: "threshold", model: textOnly, config });
 	assert.deepEqual(textPlan.order, ["handoff", "shake", "soft"]);
-	assert.equal(textPlan.skipped[0].method, "snapcompact");
+	assert.deepEqual(textPlan.skipped.map((item) => item.method), ["remote", "snapcompact"]);
 });
 
 test("overflow skips handoff and lets local methods run", () => {
@@ -34,7 +36,7 @@ test("overflow skips handoff and lets local methods run", () => {
 	assert.deepEqual(plan.order, ["shake", "soft"]);
 	assert.deepEqual(
 		plan.skipped.map((item) => item.method),
-		["snapcompact", "handoff"],
+		["remote", "snapcompact", "handoff"],
 	);
 	const pinned = buildCompactionPlan({
 		customInstructions: "handoff",

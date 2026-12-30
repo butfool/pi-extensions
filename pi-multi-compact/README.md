@@ -1,9 +1,10 @@
 # @butcool/pi-multi-compact
 
-Multi-strategy compaction for Pi, modeled on Oh My Pi's compaction chain. Instead of always asking a model for a prose summary, it can pick from four methods and fall through the configured order when a method is unavailable or produces too little savings.
+Multi-strategy compaction for Pi, modeled on Oh My Pi's compaction chain. Pi can choose from five methods and follow the configured order when a method is unavailable or produces too little savings.
 
 | Method | Model call | What it does |
 | --- | --- | --- |
+| `remote` | Yes | Uses Codex server-side compaction through the `openai-codex` subscription provider or a Magpie `codex/*` Responses model. |
 | `snapcompact` | No | Archives older history into dense PNG text frames that a vision-capable model reads back. Requires a model whose `input` includes `image`. |
 | `handoff` | Yes | Writes a structured handoff document (`Goal`, `Progress`, `Key Decisions`, `Next Steps`, ...) using the active or a configured model. Skipped on overflow recovery because the overflowing history cannot be replayed. |
 | `shake` | No | Builds a deterministic mechanical checkpoint from the messages being summarized: files, recent user requests, tool calls and outcomes, and recent assistant notes. |
@@ -29,19 +30,20 @@ Do not enable another extension that also returns custom compactions through `se
 
 Compaction is planned when Pi triggers manual `/compact`, the context threshold, overflow recovery, or idle compaction. The configured `methodOrder` is filtered by what can run:
 
+- `remote` is available on Codex subscription models through OpenAI or Magpie. The automatic chain tries the next method when the backend fails or Pi's boundary splits a user turn.
 - `snapcompact` is skipped when the active model cannot read images.
 - `handoff` is skipped for `overflow`.
 - `soft` is appended as the final fallback for automatic and plain `/compact` runs.
 - A pinned `/compact <mode>` runs only that method; unavailable or failed pinned methods cancel with a message instead of falling through.
 - Focus text without a mode (`/compact focus on the migration`) implies an LLM summary and selects `soft`.
-- `shake` and `snapcompact` reject focus instructions.
+- `shake`, `snapcompact`, and `remote` reject focus instructions.
 - Automatic `shake` requires at least `shake.minSavingsTokens` estimated savings; manual `/compact shake` runs regardless.
 
-The default order is `snapcompact -> handoff -> shake -> soft`. On a vision model automatic compaction therefore starts with `snapcompact`; on a text-only model it skips to `handoff`, and overflow with a text-only model falls to local `shake`. Reorder methods in the config file to change this.
+The default order is `remote → snapcompact → handoff → shake → soft`. Codex subscription sessions try `remote` first. Other vision models start with `snapcompact`, and other text-only models start with `handoff` or use `shake` on overflow. A custom `methodOrder` can include `remote` at any position.
 
 ## Commands
 
-- `/compact [shake|snapcompact|handoff|soft] [focus]` — run one method, or the full configured chain when no mode is given. Type `/compact ` to complete a method name; `handoff` and `soft` insert a trailing space so focus text can follow.
+- `/compact [remote|shake|snapcompact|handoff|soft] [focus]` — run one method, or the full configured chain when no mode is given. Type `/compact ` to complete a method name; `handoff` and `soft` insert a trailing space so focus text can follow.
 
 Enablement, method order, and per-method settings come only from the config file. The plugin is enabled by default.
 
@@ -60,7 +62,7 @@ The config file is `~/.pi/agent/configs/multi-compact.json` (relative to `PI_COD
 ```json
 {
   "enabled": true,
-  "methodOrder": ["snapcompact", "handoff", "shake", "soft"],
+  "methodOrder": ["remote", "snapcompact", "handoff", "shake", "soft"],
   "shake": {
     "minSavingsTokens": 2000,
     "maxLedgerChars": 8000,
@@ -111,6 +113,15 @@ The config file is `~/.pi/agent/configs/multi-compact.json` (relative to `PI_COD
 - `shake.minSavingsTokens` only gates automatic shake; focus and manual shake are unaffected.
 - `idle.timeoutSeconds` must be at least 60. Set `idle.enabled` to `false` to turn idle compaction off.
 
+## Codex remote compaction
+
+Use `/compact remote` to request native compaction explicitly, or `/compact` to run the configured chain.
+
+- **OpenAI**. Select an `openai-codex` model signed in to your ChatGPT subscription through Pi's `/login`. The extension sends a `compaction_trigger` to the Codex Responses endpoint.
+- **Magpie**. Select a `codex/*` model on Pi's `magpie` provider configured with the `openai-responses` API. The extension uses the configured gateway credentials and calls Magpie's `/responses/compact`. Magpie handles the upstream subscription authentication. The gateway must expose this endpoint for the selected model.
+
+The session file stores the encrypted checkpoint and a bounded set of user messages. Later requests on the same route replay them before Pi's verbatim recent messages, including after reopening the session. Other routes receive a mechanical text checkpoint. `compact_recall` can retrieve original entries.
+
 ## How snapcompact works
 
 1. The messages Pi is about to replace are condensed into a compact transcript (Oh My Pi's snapcompact shape): `¶user:`, `¶think:`, `¶ai:`, `¶call:` scopes, each tool result inside `<out>...</out>` next to its call, base64 data URLs elided, and tool traffic bounded by the `*MaxChars` limits. The condensed transcript is folded into the previous snapcompact archive text when one is present on the branch.
@@ -125,10 +136,9 @@ The config file is `~/.pi/agent/configs/multi-compact.json` (relative to `PI_COD
 - `handoff` and `soft` use a model request and are lossy. They do not reuse a warm prompt-cache side request; handoff is skipped on overflow. The handoff summary ends with Pi's `<read-files>` / `<modified-files>` trailers.
 - `snapcompact` depends on the model actually reading dense text images and on fonts available through `sharp`; image quality varies by platform and model. Dense renders lose exact identifiers more readily than text, so the newest tail and the text edges stay verbatim and `compact_recall` can pull originals back. It consumes image tokens on every subsequent request (counted as 1200 tokens per frame in `stats`, Pi's image estimate); the archive costs roughly one token per four archived characters.
 - Frame geometry is fixed per config, not per provider lineage, and there is no per-model frame-token price table: frames are charged Pi's flat 1200-token image estimate. The defaults (912x676px at 12px monospace, 4950 characters per frame) stay under the 1024x1024 edge gateways such as Cursor downscale to and inside the default `inputLimits.images.resize` box; raising `charsPerLine`/`linesPerFrame` past that edge risks blurred frames on those hosts.
-- No provider-native (server-side) compaction method, no per-turn tool-result pruning or in-place elision before compaction, and no foveated two-tier frame density for very large archives; those are Oh My Pi methods that need message-level edits or provider catalog data Pi does not expose.
+- Per-turn tool-result pruning, in-place elision, and two-tier frame density are outside the plugin's scope.
 - Idle compaction waits for a settled idle session. It does not use Oh My Pi's prompt-cache expiry timing, and it does not precompute a summary before the wait ends.
 - Pi's threshold, manual, and overflow triggers are otherwise unchanged. There is no background precompute.
-- Provider-native server compaction (OpenAI Responses, Anthropic compaction) is intentionally not implemented.
 - `compact_recall` searches entries on the current branch only.
 
 ## Development

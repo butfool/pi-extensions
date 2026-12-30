@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { getLatestCompactionEntry, type ExtensionAPI, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { wrapCompactAutocomplete } from "./complete.ts";
 import { cloneConfig, loadConfig } from "./config.ts";
 import type { MultiCompactConfig, SnapcompactArchive } from "./types.ts";
@@ -9,6 +9,7 @@ import { buildHandoffCompaction } from "./handoff.ts";
 import { createIdleCompactor } from "./idle.ts";
 import { isVisionModel, modelLabel, truncateMiddle } from "./messages.ts";
 import { registerRecallTool } from "./recall.ts";
+import { buildRemoteCompaction, replayRemoteCompaction, supportsRemoteCompaction } from "./remote.ts";
 import { buildShakeCompaction } from "./shake.ts";
 import {
 	archiveFromDetails,
@@ -148,6 +149,7 @@ export default function multiCompact(pi: ExtensionAPI) {
 			model: {
 				label: modelLabel(model),
 				vision: isVisionModel(model),
+				codexRemote: supportsRemoteCompaction(model),
 			},
 			config,
 		});
@@ -159,6 +161,17 @@ export default function multiCompact(pi: ExtensionAPI) {
 
 		for (const method of plan.order) {
 			try {
+				if (method === "remote") {
+					const compaction = await buildRemoteCompaction(
+						withPreviousArchiveSource(event.preparation, event.branchEntries),
+						getLatestCompactionEntry(event.branchEntries),
+						ctx,
+						config.shake,
+						event.signal,
+					);
+					ctx.ui.notify("multi-compact: Codex remote compaction completed", "info");
+					return { compaction };
+				}
 				if (method === "shake") {
 					const built = buildShakeCompaction(event.preparation, config.shake);
 					if (!plan.pinned && built.savingsTokens < config.shake.minSavingsTokens) {
@@ -245,6 +258,8 @@ export default function multiCompact(pi: ExtensionAPI) {
 		}
 		return { cancel: true };
 	});
+
+	pi.on("before_provider_request", (event, ctx) => replayRemoteCompaction(event.payload, ctx));
 
 	pi.on("context", async (event, ctx) => {
 		reindexArchives(ctx);

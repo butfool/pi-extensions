@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.0] - 2026-12-30
+
+- Supports Codex subscriptions routed through Magpie. The `magpie` provider's `codex/*` Responses models use Magpie's `/responses/compact` with the configured gateway credentials and replay the native checkpoint through the same gateway.
+
+## [0.5.0] - 2026-12-30
+
+- Adds `/compact remote` and puts Codex remote compaction first in the default method order for official `openai-codex` subscription models. It uses the Responses V2 stream and saves the returned checkpoint for subsequent Codex requests.
+
 ## [0.4.0] - 2026-12-29
 
 - Sizes snapcompact frames from the room under Pi's compaction trigger (`contextWindow - reserveTokens`) instead of a fixed window share: the compacted context targets under 60% of the trigger, frames take at most half the remaining room, and one frame is always allowed (Oh My Pi's archive sizing).

@@ -7,6 +7,7 @@ export const METHOD_DESCRIPTIONS: Record<MethodName, string> = {
 	snapcompact: "Bitmap-frame archive for vision models (no model call)",
 	handoff: "Structured LLM handoff document",
 	soft: "Pi native LLM structured summary",
+	remote: "Codex remote compaction via OpenAI or Magpie",
 };
 
 const FOCUS_METHODS = new Set<MethodName>(["handoff", "soft"]);

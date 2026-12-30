@@ -5,7 +5,7 @@ import { completeCompactArguments, wrapCompactAutocomplete } from "../src/comple
 test("completeCompactArguments lists methods for the first /compact token", () => {
 	assert.deepEqual(
 		completeCompactArguments("").map((item) => item.label),
-		["shake", "snapcompact", "handoff", "soft"],
+		["shake", "snapcompact", "handoff", "soft", "remote"],
 	);
 	assert.deepEqual(
 		completeCompactArguments("s").map((item) => item.label),
@@ -13,6 +13,7 @@ test("completeCompactArguments lists methods for the first /compact token", () =
 	);
 	assert.equal(completeCompactArguments("sn")[0].value, "snapcompact");
 	assert.equal(completeCompactArguments("ha")[0].value, "handoff ");
+	assert.equal(completeCompactArguments("re")[0].value, "remote");
 	assert.match(completeCompactArguments("so")[0].description, /structured summary/);
 	assert.equal(completeCompactArguments("handoff "), null);
 	assert.equal(completeCompactArguments("focus on the migration"), null);
@@ -37,7 +38,7 @@ test("wrapCompactAutocomplete completes /compact methods and otherwise delegates
 	const empty = await provider.getSuggestions(["/compact "], 0, 9, { signal: new AbortController().signal });
 	assert.deepEqual(
 		empty.items.map((item) => item.label),
-		["shake", "snapcompact", "handoff", "soft"],
+		["shake", "snapcompact", "handoff", "soft", "remote"],
 	);
 	assert.equal(empty.prefix, "");
 

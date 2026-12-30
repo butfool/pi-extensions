@@ -16,7 +16,7 @@ A collection of [Pi](https://pi.dev) coding-agent extensions by butfool. Each ex
 | `pi-ipc-consent` | Ask the operator for consent on behalf of a script running inside the current Pi session. |
 | `pi-mermaid-image` | Draw mermaid fences in assistant replies as terminal images rendered by the local mermaid-cli (`mmdc`). |
 | `pi-model-picker` | Three-pane model picker for Pi: provider list, model list, and an inspector with per-model thinking levels. |
-| `pi-multi-compact` | Multi-strategy context compaction: vision bitmap archives, LLM handoff briefings, mechanical shake checkpoints, and Pi's soft summary fallback. |
+| `pi-multi-compact` | Multi-strategy context compaction with Codex subscription remote compaction, vision bitmap archives, LLM handoffs, mechanical checkpoints, and Pi summaries. |
 | `pi-recap` | Inject a recap card into the transcript after a session sits idle, summarizing goal, latest change, verification, and next step. |
 | `pi-skill-arguments` | Claude Code style skill arguments for Pi: `argument-hint` in the input line and `$ARGUMENTS` placeholders. |
 | `pi-title-renamer` | Automatically name each Pi session from its conversation and apply the title to the terminal, session, and Herdr tab. |

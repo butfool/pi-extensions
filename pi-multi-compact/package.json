@@ -1,7 +1,7 @@
 {
   "name": "@butcool/pi-multi-compact",
-  "version": "0.4.0",
-  "description": "Multi-strategy context compaction for Pi: shake, snapcompact, handoff, and soft fallback.",
+  "version": "0.6.0",
+  "description": "Multi-strategy context compaction for Pi with OpenAI Codex remote compaction.",
   "keywords": [
     "pi-package",
     "pi-extension",

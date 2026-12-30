@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { isMethodName, METHODS, type MethodName, type MultiCompactConfig } from "./types.ts";
 
-export const DEFAULT_METHOD_ORDER: MethodName[] = ["snapcompact", "handoff", "shake", "soft"];
+export const DEFAULT_METHOD_ORDER: MethodName[] = ["remote", "snapcompact", "handoff", "shake", "soft"];
 
 export const DEFAULT_CONFIG: MultiCompactConfig = {
 	enabled: true,

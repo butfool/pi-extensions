@@ -1,4 +1,4 @@
-export const METHODS = ["shake", "snapcompact", "handoff", "soft"] as const;
+export const METHODS = ["shake", "snapcompact", "handoff", "soft", "remote"] as const;
 
 export type MethodName = (typeof METHODS)[number];
 
@@ -95,6 +95,7 @@ export interface MultiCompactDetails {
 		model?: string;
 		stats?: CompactionStats | Record<string, number>;
 		archive?: SnapcompactArchive;
+		remote?: { items: Record<string, unknown>[]; route?: string };
 	};
 }
 
