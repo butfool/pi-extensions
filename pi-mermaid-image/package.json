@@ -1,0 +1,51 @@
+{
+  "name": "@butcool/pi-mermaid-image",
+  "version": "0.1.0",
+  "description": "Draw mermaid fences in Pi replies as terminal images rendered by the local mermaid-cli (mmdc) instead of Unicode diagrams",
+  "type": "module",
+  "license": "MIT",
+  "author": "butfool",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/butfool/pi-extensions.git",
+    "directory": "pi-mermaid-image"
+  },
+  "homepage": "https://github.com/butfool/pi-extensions/tree/main/pi-mermaid-image#readme",
+  "bugs": "https://github.com/butfool/pi-extensions/issues",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi",
+    "pi-coding-agent",
+    "mermaid",
+    "diagram"
+  ],
+  "files": [
+    "src",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.7.0",
+    "@earendil-works/pi-tui": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.7.0",
+    "@earendil-works/pi-tui": "*",
+    "@types/node": "^26.6.6",
+    "typescript": "^7.0.2"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

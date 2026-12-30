@@ -13,7 +13,7 @@ A collection of [Pi](https://pi.dev) coding-agent extensions by butfool. Each ex
 | `pi-image-compress` | Compress images entering a Pi session to WebP before they are stored in conversation history. |
 | `pi-inline-skills` | Invoke Pi skills anywhere in a prompt with `$name` or `/skill:name`. |
 | `pi-ipc-consent` | Ask the operator for consent on behalf of a script running inside the current Pi session. |
-| `pi-mermaid-open` | Find skipped Mermaid diagrams and open them in the system image viewer. |
+| `pi-mermaid-image` | Draw mermaid fences in assistant replies as terminal images rendered by the local mermaid-cli (`mmdc`). |
 | `pi-model-picker` | Three-pane model picker for Pi: provider list, model list, and an inspector with per-model thinking levels. |
 | `pi-multi-compact` | Multi-strategy context compaction: vision bitmap archives, LLM handoff briefings, mechanical shake checkpoints, and Pi's soft summary fallback. |
 | `pi-recap` | Inject a recap card into the transcript after a session sits idle, summarizing goal, latest change, verification, and next step. |
