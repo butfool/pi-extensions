@@ -45,7 +45,7 @@ async function decide(pi: ExtensionAPI, ctx: ExtensionContext, request: ConsentR
 				theme,
 				keybindings,
 				done,
-				context: `${where} \u00b7 ${request.sessionId.slice(0, 8)}`,
+				context: `请求来自 ${request.app.replace(/\s+/g, " ").trim()} \u00b7 ${where} \u00b7 ${request.sessionId.slice(0, 8)}`,
 				title: request.title,
 				message: request.message,
 				options: request.options,
@@ -62,6 +62,7 @@ function announce(pi: ExtensionAPI, ctx: ExtensionContext, request: ConsentReque
 	const record: ConsentRecord = {
 		requestId: request.requestId,
 		sessionId: request.sessionId,
+		app: request.app,
 		cwd: ctx.cwd,
 		title: request.title,
 		message: request.message,

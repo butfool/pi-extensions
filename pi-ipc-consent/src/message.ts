@@ -15,6 +15,7 @@ export const CONSENT_ENTRY_TYPE = "ipc-consent";
 export interface ConsentRecord {
 	requestId: string;
 	sessionId: string;
+	app: string;
 	cwd: string;
 	title: string;
 	message: string;
@@ -46,9 +47,12 @@ export function createConsentEntryView(record: ConsentRecord, theme: Theme): Com
 function recordRows(record: ConsentRecord, theme: Theme, width: number, markdown: Markdown | undefined): string[] {
 	const title = record.title.replace(/\s+/g, " ").trim();
 	const outcome = record.selected === null ? "未授权" : record.selected.replace(/\s+/g, " ").trim();
+	// Records written before the caller reported a name carry none; they keep the shorter heading.
+	const app = (record.app ?? "").replace(/\s+/g, " ").trim();
+	const heading = app ? `外部脚本确认 · ${app} · ${title} → ${outcome}` : `外部脚本确认 · ${title} → ${outcome}`;
 	const rows: string[] = [];
 
-	for (const line of wrapTextWithAnsi(`外部脚本确认 · ${title} → ${outcome}`, width)) {
+	for (const line of wrapTextWithAnsi(heading, width)) {
 		rows.push(theme.bold(theme.fg("accent", line)));
 	}
 	const where = basename(record.cwd) || record.cwd;

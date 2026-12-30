@@ -20,6 +20,8 @@ export interface ConsentOption {
 export interface ConsentRequest {
 	requestId: string;
 	sessionId: string;
+	/** The calling application's name, shown to the operator; the caller's own claim, not verified. */
+	app: string;
 	title: string;
 	message: string;
 	options: ConsentOption[];
@@ -48,6 +50,7 @@ function isOption(value: unknown): value is ConsentOption {
 function isRequest(value: unknown): value is ConsentRequest {
 	const record = value as Partial<ConsentRequest> | null;
 	if (typeof record?.requestId !== "string" || typeof record.sessionId !== "string") return false;
+	if (typeof record.app !== "string" || record.app.trim() === "" || record.app.length > 60) return false;
 	if (typeof record.title !== "string" || record.title.trim() === "" || record.title.length > 200) return false;
 	if (typeof record.message !== "string" || record.message.length > 8000) return false;
 	if (typeof record.payloadHash !== "string") return false;

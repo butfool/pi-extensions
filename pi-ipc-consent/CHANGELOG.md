@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.6.0] - 2026-12-30
+
+- The request line requires `app`: the calling application names itself (non-empty, at most 60 characters), and the panel and the transcript record show it (`请求来自 <app> · …`, `外部脚本确认 · <app> · <title> → <option>`), so the operator can tell which application is asking. The value is the caller's own claim and is not verified; a request without it is rejected.
+
 ## [0.5.0] - 2026-12-22
 
 - The request line accepts an optional `timeoutSeconds`: omit it for the 120-second default, pass `-1` to wait without a time limit (the panel shows `不限时` and starts no countdown), or a positive integer number of seconds. Other values are rejected as an invalid request.
