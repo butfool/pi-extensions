@@ -1,0 +1,50 @@
+{
+  "name": "@butcool/pi-hide-provider-keys",
+  "version": "0.1.0",
+  "description": "Hide direct OpenAI and MiniMax API providers from Pi by removing their API keys from the process environment",
+  "type": "module",
+  "license": "MIT",
+  "author": "butfool",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/butfool/pi-extensions.git",
+    "directory": "pi-hide-provider-keys"
+  },
+  "homepage": "https://github.com/butfool/pi-extensions/tree/main/pi-hide-provider-keys#readme",
+  "bugs": "https://github.com/butfool/pi-extensions/issues",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi",
+    "pi-coding-agent",
+    "openai",
+    "minimax",
+    "api-key",
+    "provider"
+  ],
+  "files": [
+    "src",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.5.0",
+    "@types/node": "^26.6.6",
+    "typescript": "^7.0.2"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

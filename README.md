@@ -10,6 +10,7 @@ A collection of [Pi](https://pi.dev) coding-agent extensions by butfool. Each ex
 | `pi-clone-window` | Clone the current Pi session into a new Herdr tab, pane, or space, and show the tree of sessions it forked. |
 | `pi-color-preview` | Draw inline TrueColor swatches for color literals in the transcript, with a `/colors` palette inspector and WCAG contrast tools. |
 | `pi-copy-resume` | Copy the `pi --session <id>` resume command to the clipboard when Pi exits. |
+| `pi-hide-provider-keys` | Hide the direct OpenAI and MiniMax API providers by removing their API keys from Pi's process environment. |
 | `pi-image-compress` | Compress images entering a Pi session to WebP before they are stored in conversation history. |
 | `pi-inline-skills` | Invoke Pi skills anywhere in a prompt with `$name` or `/skill:name`. |
 | `pi-ipc-consent` | Ask the operator for consent on behalf of a script running inside the current Pi session. |
