@@ -9,10 +9,11 @@
  * so every backslash is doubled on the way into the Markdown source.
  *
  * A diagram taller than the screen's share is scaled down to fit that height,
- * and every drawn diagram carries a link to the cached PNG, which the terminal
- * opens in the system image viewer.
+ * and every drawn diagram carries a link to its cached files, which the
+ * terminal opens in the system's image viewer: the SVG where it exists, since
+ * vector graphics stay sharp at any zoom, and the PNG otherwise.
  */
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 import {
@@ -106,21 +107,28 @@ function loadImage(file: string): CachedImage | undefined {
 	}
 }
 
-/** Markdown that opens `file` in the system's default application for PNGs where the terminal links. */
+/** Markdown that opens `file` in the system's default application for it where the terminal links. */
 function viewerLink(file: string): string {
 	if (!getCapabilities().hyperlinks) return `${VIEWER_LABEL}: ${file}`;
 	return `[${VIEWER_LABEL}](${pathToFileURL(file).href})`;
 }
 
+/** MIME type of the cached file the viewer link points at. */
+function viewerMimeType(file: string): string {
+	return file.endsWith(".svg") ? "image/svg+xml" : "image/png";
+}
+
 /**
  * Markdown lines for `file`: the terminal's inline image sequence fitted to the
  * width and the screen's row limit, followed by the viewer link, or a note
- * naming the file when the terminal draws no images.
+ * naming the cached file when the terminal draws no images. `vector` is the
+ * SVG of the same diagram; the link opens it instead of the raster `file`.
  */
-export function imageLines(file: string, availableWidth: number): string[] {
+export function imageLines(file: string, availableWidth: number, vector?: string): string[] {
 	const width = Math.max(1, availableWidth - 2);
 	const capabilities = getCapabilities();
 	const image = capabilities.images ? loadImage(file) : undefined;
+	const viewer = vector !== undefined && existsSync(vector) ? vector : file;
 
 	if (image && capabilities.images) {
 		// Both caps: the image scales down uniformly to the largest size that fits the width and the row limit.
@@ -141,9 +149,9 @@ export function imageLines(file: string, availableWidth: number): string[] {
 				const moveUp = fillers.length > 0 ? `\x1b[${fillers.length}A` : "";
 				lines = [...fillers, moveUp + rendered.sequence];
 			}
-			return [...lines.map((line) => line.replaceAll("\\", "\\\\")), viewerLink(file)];
+			return [...lines.map((line) => line.replaceAll("\\", "\\\\")), viewerLink(viewer)];
 		}
 	}
 
-	return [truncateToWidth(imageFallback("image/png", image?.dimensions, file), width)];
+	return [truncateToWidth(imageFallback(viewerMimeType(viewer), image?.dimensions, viewer), width)];
 }

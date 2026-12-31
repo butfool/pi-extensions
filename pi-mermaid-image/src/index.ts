@@ -8,14 +8,14 @@
 // the transcript is invalidated so the fence becomes the image. The session,
 // exports and model context keep the mermaid source. A diagram taller than most
 // of the screen is scaled down to fit that height, and every drawn diagram
-// carries a link under it to the cached PNG, which the terminal opens in the
-// system image viewer.
+// carries a link under it to the cached SVG (or PNG where no SVG was written),
+// which the terminal opens in the system's image viewer.
 import { existsSync } from "node:fs";
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TUI } from "@earendil-works/pi-tui";
 
-import { cacheKey, imagePath, renderMermaid } from "./convert.ts";
+import { cacheKey, imagePath, renderMermaid, vectorPath } from "./convert.ts";
 import { rewriteMermaidFences } from "./fences.ts";
 import { imageLines } from "./image.ts";
 
@@ -83,7 +83,7 @@ export default function piMermaidImage(pi: ExtensionAPI): void {
 				schedule(key, source);
 				return undefined;
 			}
-			return imageLines(file, context.availableWidth).join("\n");
+			return imageLines(file, context.availableWidth, vectorPath(key)).join("\n");
 		});
 		return rewritten ?? markdown;
 	});

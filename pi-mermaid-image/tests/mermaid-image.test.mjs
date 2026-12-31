@@ -1,13 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { Markdown, resetCapabilitiesCache, setCapabilities } from "@earendil-works/pi-tui";
 
-import { cacheKey, imagePath, MAX_CACHE_FILES, pruneCache, renderMermaid } from "../src/convert.ts";
+import { cacheKey, imagePath, MAX_CACHE_FILES, pruneCache, renderMermaid, vectorPath } from "../src/convert.ts";
 import { rewriteMermaidFences } from "../src/fences.ts";
 import { figureRowLimit, IMAGE_CACHE_LIMIT, imageCacheSize, imageLines } from "../src/image.ts";
 import registerExtension from "../src/index.ts";
@@ -209,15 +210,46 @@ test("a diagram taller than the screen is scaled down to the row limit and keeps
 	});
 });
 
+test("imageLines links the SVG when the diagram has one and names it in the fallback note", () => {
+	withTempCache((dir) => {
+		const png = join(dir, "diagram.png");
+		const svg = join(dir, "diagram.svg");
+		writeFileSync(png, Buffer.from(PNG_BASE64, "base64"));
+		writeFileSync(svg, "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+
+		setCapabilities({ images: null, trueColor: true, hyperlinks: false });
+		const note = imageLines(png, 200, svg);
+		assert.ok(note[0].includes("[image/svg+xml]"), note[0]);
+		assert.ok(note[0].includes("diagram.svg"), note[0]);
+
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
+		withStdoutRows(50, () => {
+			assert.ok(
+				imageLines(png, 100, svg).at(-1)?.includes(`[Open in image viewer](${pathToFileURL(svg).href})`),
+			);
+			assert.equal(
+				imageLines(png, 100, join(dir, "missing.svg")).at(-1),
+				`[Open in image viewer](${pathToFileURL(png).href})`,
+				"a missing SVG falls back to the PNG link",
+			);
+		});
+		resetCapabilitiesCache();
+	});
+});
+
 function writeFakeMmdc(dir) {
 	const bin = join(dir, "fake-mmdc.mjs");
 	writeFileSync(
 		bin,
 		`#!/usr/bin/env node
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 const out = args[args.indexOf("-o") + 1];
 if (process.env.MMDC_LOG) appendFileSync(process.env.MMDC_LOG, "run\\n");
+if (process.env.MMDC_ARGS_LOG) {
+  const configPath = args[args.indexOf("-c") + 1];
+  appendFileSync(process.env.MMDC_ARGS_LOG, JSON.stringify({ args, configPath, config: JSON.parse(readFileSync(configPath, "utf8")) }) + "\\n");
+}
 process.stdin.resume();
 const delay = Number(process.env.MMDC_DELAY_MS || 0);
 setTimeout(() => {
@@ -228,6 +260,38 @@ setTimeout(() => {
 	chmodSync(bin, 0o755);
 	return bin;
 }
+
+test("renderMermaid writes a terminal PNG and a viewer SVG from the natural diagram size", async () => {
+	await withTempCache(async (dir) => {
+		const bin = writeFakeMmdc(dir);
+		const argsLog = join(dir, "mmdc-args.json");
+		await withEnv("PI_MERMAID_IMAGE_MMDC", bin, async () => {
+			await withEnv("MMDC_ARGS_LOG", argsLog, async () => {
+				await withEnv("MMDC_PNG", PNG_BASE64, async () => {
+					const key = cacheKey("graph TD\nA-->B");
+					await renderMermaid("graph TD\nA-->B", key);
+					const calls = readFileSync(argsLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+					assert.equal(calls.length, 2, "one render per output format");
+					const output = (call) => call.args[call.args.indexOf("-o") + 1];
+					const png = calls.find((call) => output(call).endsWith(".png"));
+					const svg = calls.find((call) => output(call).endsWith(".svg"));
+					assert.ok(png && svg, JSON.stringify(calls.map(output)));
+
+					assert.deepEqual(png.args.slice(png.args.indexOf("--scale"), png.args.indexOf("--scale") + 2), ["--scale", "3"]);
+					assert.ok(svg.args.includes("--no-font-embed"), "the SVG keeps its fonts external");
+					assert.equal(svg.args.includes("--scale"), false);
+					for (const call of calls) {
+						assert.deepEqual(call.config.flowchart, { useMaxWidth: false });
+						assert.deepEqual(call.config.sequence, { useMaxWidth: false });
+						assert.equal(existsSync(call.configPath), false, "the temporary config file is removed after the render");
+					}
+					assert.ok(existsSync(imagePath(key)));
+					assert.ok(existsSync(vectorPath(key)));
+				});
+			});
+		});
+	});
+});
 
 async function waitFor(check, timeoutMs = 2000) {
 	const start = Date.now();
@@ -295,16 +359,17 @@ test("the final render does not wait for mmdc and one diagram is rendered once",
 						assert.equal(transformer(markdown, context), markdown);
 						assert.equal(transformer(markdown, context), markdown);
 						assert.ok(Date.now() - started < 200, "the transformer returned before mmdc finished");
-						const file = imagePath(cacheKey("graph TD\n  A-->B"));
-						await waitFor(() => existsSync(file));
-						assert.equal(readFileSync(log, "utf8"), "run\n");
+						const key = cacheKey("graph TD\n  A-->B");
+						const file = imagePath(key);
+						await waitFor(() => existsSync(file) && existsSync(vectorPath(key)));
+						assert.equal(readFileSync(log, "utf8"), "run\nrun\n");
 						setCapabilities({ images: null, trueColor: true, hyperlinks: false });
 						const drawn = transformer(markdown, context);
 						assert.notEqual(drawn, markdown);
-						assert.ok(drawn.includes(file), drawn);
+						assert.ok(drawn.includes(vectorPath(key)), drawn);
 						rmSync(file);
 						assert.equal(transformer(markdown, context), markdown);
-						assert.equal(readFileSync(log, "utf8"), "run\n");
+						assert.equal(readFileSync(log, "utf8"), "run\nrun\n");
 					});
 				});
 				});
@@ -317,16 +382,39 @@ test("pruneCache drops the oldest diagrams once the file limit is exceeded", asy
 		const cache = join(dir, "pi-mermaid-image");
 		mkdirSync(cache, { recursive: true });
 		for (let index = 0; index < MAX_CACHE_FILES + 2; index++) {
-			const name = `${index.toString(16).padStart(64, "0")}.png`;
-			const file = join(cache, name);
-			writeFileSync(file, Buffer.from(PNG_BASE64, "base64"));
+			const key = index.toString(16).padStart(64, "0");
 			const stamp = new Date(1_700_000_000_000 + index * 1000);
-			utimesSync(file, stamp, stamp);
+			for (const extension of [".png", ".svg"]) {
+				const file = join(cache, `${key}${extension}`);
+				writeFileSync(file, Buffer.from(PNG_BASE64, "base64"));
+				utimesSync(file, stamp, stamp);
+			}
 		}
 		await pruneCache();
-		const left = readdirSync(cache).filter((name) => name.endsWith(".png"));
-		assert.equal(left.length, MAX_CACHE_FILES);
-		assert.equal(left.includes(`${(0).toString(16).padStart(64, "0")}.png`), false);
+		const left = readdirSync(cache);
+		const oldest = (0).toString(16).padStart(64, "0");
+		for (const extension of [".png", ".svg"]) {
+			const kept = left.filter((name) => name.endsWith(extension));
+			assert.equal(kept.length, MAX_CACHE_FILES);
+			assert.equal(kept.includes(`${oldest}${extension}`), false, "the PNG and the SVG of one diagram are evicted together");
+		}
+	});
+});
+
+test("pruneCache removes temp files left by a render that was killed, but keeps a running render's", async () => {
+	await withTempCache(async (dir) => {
+		const cache = join(dir, "pi-mermaid-image");
+		mkdirSync(cache, { recursive: true });
+		const key = "a".repeat(64);
+		const stale = join(cache, `.${key}.${randomUUID()}.png`);
+		const fresh = join(cache, `.${key}.${randomUUID()}.json`);
+		for (const file of [stale, fresh]) writeFileSync(file, "partial");
+		const old = new Date(Date.now() - 10 * 60 * 1000);
+		utimesSync(stale, old, old);
+
+		await pruneCache();
+		assert.equal(existsSync(stale), false, "a temp file older than any render is removed");
+		assert.equal(existsSync(fresh), true, "a temp file of a render still in flight is kept");
 	});
 });
 

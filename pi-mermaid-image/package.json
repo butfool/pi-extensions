@@ -1,7 +1,7 @@
 {
   "name": "@butcool/pi-mermaid-image",
-  "version": "0.1.1",
-  "description": "Draw mermaid fences in Pi replies as terminal images rendered by the local mermaid-cli (mmdc) instead of Unicode diagrams",
+  "version": "0.2.0",
+  "description": "Draw mermaid fences in Pi replies as terminal images rendered by the local mermaid-cli (mmdc) instead of Unicode diagrams, with an SVG link for the image viewer",
   "type": "module",
   "license": "MIT",
   "author": "butfool",
