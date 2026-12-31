@@ -4,11 +4,10 @@ Automatically name each Pi session from its conversation. The generated title is
 
 ## Title format
 
-The title model returns one line in the form `<CODE>: <Title>`.
+The title model returns one line in the form `<Title>`.
 
-- `CODE` is 2 to 6 uppercase ASCII letters or digits naming the subject at a glance, such as `BUG` or `OCR`.
 - `Title` is English UpperCamelCase ASCII, for example `DebugPageNotFound`, and is capped by `style.maxChars`.
-- No emoji or other icon prefix is used. An older icon prefix is parsed and dropped.
+- No emoji, icon, or `CODE` prefix is used. An older `<CODE>: <Title>` or `<emoji> <CODE>: <Title>` prefix is parsed and dropped.
 
 ## Commands
 

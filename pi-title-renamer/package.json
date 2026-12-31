@@ -1,6 +1,6 @@
 {
   "name": "@butcool/pi-title-renamer",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Automatically name Pi sessions from the conversation, with an English PascalCase terminal title and name",
   "type": "module",
   "license": "MIT",

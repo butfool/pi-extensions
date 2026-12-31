@@ -191,14 +191,14 @@ test("PascalCase truncates on word boundaries", () => {
 	assert.equal(pascal("DebugPageNotFound", 17), "DebugPageNotFound");
 });
 
-test("generated titles keep CODE before the PascalCase title and drop an icon", () => {
-	assert.equal(pascal("BUG: DebugPageNotFound"), "BUG: DebugPageNotFound");
-	assert.equal(pascal("bug: debug page not found"), "BUG: DebugPageNotFound");
-	assert.equal(pascal("🐛 BUG: DebugPageNotFound"), "BUG: DebugPageNotFound");
-	assert.equal(pascal("🐛: BUG: debug page not found"), "BUG: DebugPageNotFound");
-	assert.equal(pascal("🐛：bug：debug page not found"), "BUG: DebugPageNotFound");
-	assert.equal(pascal("BUG: DebugPageNotFound", 5), "BUG: Debug");
-	assert.equal(pascal("123456789: DebugPageNotFound"), "12345678: DebugPageNotFound");
+test("generated titles drop a legacy CODE prefix and icon", () => {
+	assert.equal(pascal("BUG: DebugPageNotFound"), "DebugPageNotFound");
+	assert.equal(pascal("bug: debug page not found"), "DebugPageNotFound");
+	assert.equal(pascal("🐛 BUG: DebugPageNotFound"), "DebugPageNotFound");
+	assert.equal(pascal("🐛: BUG: debug page not found"), "DebugPageNotFound");
+	assert.equal(pascal("🐛：bug：debug page not found"), "DebugPageNotFound");
+	assert.equal(pascal("BUG: DebugPageNotFound", 5), "Debug");
+	assert.equal(pascal("123456789: DebugPageNotFound"), "DebugPageNotFound");
 });
 
 test("a card whose title has no PascalCase rendering is rejected", () => {
@@ -561,7 +561,7 @@ test("a title-less claim from an older release can retry, and uses Pi's registry
 	await emit(pi, "before_agent_start", { prompt: "Fix the broken settings page" }, ctx);
 	await emitAssistantReply(pi, ctx, DEFERRED_REPLY);
 	await waitFor(() => appliedTitles(pi).length === 1);
-	assert.deepEqual(appliedTitles(pi), ["BUG: RepairSettingsPage"]);
+	assert.deepEqual(appliedTitles(pi), ["RepairSettingsPage"]);
 });
 
 test("manual rename aborts an automatic request before it can write a title", async () => {
@@ -626,16 +626,17 @@ test("the prompt carries every collected user message and no assistant text", ()
 	assert.ok(!/assistant/i.test(prompt));
 });
 
-test("the prompt asks for CODE in front of the title and no icon", () => {
+test("the prompt asks for the bare title and no icon or code", () => {
 	const config = loadConfig(makeProject()).config;
 	const prompt = buildPrompt(
 		{ projectName: "EmptyAgent", userMessages: ["fix parser"] },
 		config,
 	);
-	assert.match(prompt, /<CODE>: <Title>/);
-	assert.match(prompt, /Example: BUG: DebugPageNotFound/);
+	assert.match(prompt, /<Title>/);
+	assert.match(prompt, /Example: DebugPageNotFound/);
 	assert.ok(!prompt.includes("🐛"));
 	assert.match(prompt, /Do not prefix the line with an emoji/);
+	assert.ok(!prompt.includes("CODE"));
 });
 
 test("the prompt omits the user section when no prompt was collected", () => {
@@ -705,8 +706,8 @@ test("/rename-title returns at once and generates alongside a running conversati
 	assert.deepEqual(appliedTitles(pi), []);
 
 	response.resolve(assistantMessage("BUG: ConcurrentRename"));
-	await waitFor(() => appliedTitles(pi).includes("BUG: ConcurrentRename"));
-	assert.equal(ctx.titles.at(-1), "BUG: ConcurrentRename");
+	await waitFor(() => appliedTitles(pi).includes("ConcurrentRename"));
+	assert.equal(ctx.titles.at(-1), "ConcurrentRename");
 });
 
 test("a low-signal prompt waits for a substantial assistant reply before generating", async () => {

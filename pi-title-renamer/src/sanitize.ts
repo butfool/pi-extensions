@@ -15,9 +15,11 @@ const CAMEL_BOUNDARY_PATTERN = /([a-z0-9])([A-Z])/g;
 const ACRONYM_BOUNDARY_PATTERN = /([A-Z]+)([A-Z][a-z])/g;
 const WORD_SEPARATOR_PATTERN = /[^A-Za-z0-9]+/;
 const CARD_ICON_MAX_CODEPOINTS = 8;
-const CARD_CODE_MAX = 8;
-/** `<CODE>: <Title>`; a legacy `<icon> <CODE>: <Title>` prefix is tolerated and dropped. */
-const CARD_LINE_PATTERN = /^(?:(\S+?)(?:\s*[:：]\s*|\s+))?([A-Za-z0-9]+)\s*[:：]\s*(.*)$/u;
+/**
+ * `<Title>`; a legacy `<CODE>: ` or `<icon> <CODE>: ` prefix is tolerated and
+ * dropped.
+ */
+const LEGACY_CARD_LINE_PATTERN = /^(?:(\S+?)(?:\s*[:：]\s*|\s+))?([A-Za-z0-9]+)\s*[:：]\s*(.*)$/u;
 
 function stripWrapping(value: string): string {
 	let output = value.trim();
@@ -83,37 +85,27 @@ function isCardIcon(icon: string): boolean {
 	return codepoints > 0;
 }
 
-function fitCardCode(raw: string): string {
-	const code = raw.trim().toUpperCase();
-	if (code.length <= CARD_CODE_MAX) {
-		return code;
-	}
-	return (code[0] + code.slice(1).replace(/[AEIOU]/g, "")).slice(0, CARD_CODE_MAX);
-}
-
 /**
- * Parse a generated title card in `<CODE>: <Title>` form. A legacy leading
- * icon (`<icon> <CODE>: <Title>` or `<icon>: <CODE>: <Title>`) is tolerated
- * and dropped, as are full-width colons.
+ * Parse a title line that carries a legacy prefix in `<CODE>: <Title>` or
+ * `<icon> <CODE>: <Title>` form, dropping the prefix. A leading icon and
+ * full-width colons are tolerated.
  */
-function parseTitleCard(value: string): { code: string; title: string } | undefined {
-	const match = CARD_LINE_PATTERN.exec(value.trim());
+function parseTitleCard(value: string): { title: string } | undefined {
+	const match = LEGACY_CARD_LINE_PATTERN.exec(value.trim());
 	if (!match) {
 		return undefined;
 	}
 	const icon = match[1]?.trim();
-	const code = fitCardCode(match[2]!);
-	const title = match[3]!.trim();
-	if ((icon && !isCardIcon(icon)) || !code) {
+	if (icon && !isCardIcon(icon)) {
 		return undefined;
 	}
-	return { code, title };
+	return { title: match[3]!.trim() };
 }
 
 /**
- * Returns the formatted card, `null` when a valid icon/CODE prefix carries a
- * Title that cannot be rendered as PascalCase, and `undefined` when the input
- * is not in card form.
+ * Returns the PascalCase title carried by a legacy card line, `null` when a
+ * valid legacy prefix carries a Title that cannot be rendered as PascalCase,
+ * and `undefined` when the input has no legacy prefix.
  */
 function firstCardTitle(input: string, maxChars: number): string | null | undefined {
 	const normalized = input.replace(ANSI_ESCAPE_PATTERN, "").replace(CONTROL_PATTERN, "");
@@ -130,7 +122,7 @@ function firstCardTitle(input: string, maxChars: number): string | null | undefi
 		if (!title) {
 			return null;
 		}
-		return `${card.code}: ${title}`;
+		return title;
 	}
 	return undefined;
 }

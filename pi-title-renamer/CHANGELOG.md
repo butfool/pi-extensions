@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.3] - 2026-12-31
+
+- Drop the `CODE` prefix from generated titles: the title is now the bare English UpperCamelCase name, and a legacy `<CODE>: ` or icon prefix returned by a model is parsed and discarded.
+
 ## [0.1.2] - 2026-12-31
 
 - Run `/rename-title` in the background: the command returns immediately instead of waiting for the agent to become idle, so renames can overlap a running conversation.
