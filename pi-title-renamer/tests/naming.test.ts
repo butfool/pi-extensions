@@ -585,6 +585,7 @@ test("manual rename aborts an automatic request before it can write a title", as
 	await pi.commands.get("rename-title")!("Manual Title", ctx);
 	assert.equal(requestSignal?.aborted, true);
 	response.resolve(assistantMessage("BUG: LateAutomaticTitle"));
+	await waitFor(() => appliedTitles(pi).length > 0);
 	await new Promise(resolve => setImmediate(resolve));
 	assert.deepEqual(appliedTitles(pi), ["Manual Title"]);
 });
@@ -596,6 +597,7 @@ test("reapply timers from an old title cannot overwrite a newer title", async ()
 	const rename = pi.commands.get("rename-title")!;
 	await rename("First Title", ctx);
 	await rename("Current Title", ctx);
+	await waitFor(() => appliedTitles(pi).includes("Current Title"));
 	ctx.titles.length = 0;
 	await new Promise(resolve => setTimeout(resolve, 70));
 	assert.ok(ctx.titles.length > 0);
@@ -652,8 +654,10 @@ test("model-based /rename-title falls back to the prefix when no model is availa
 	assert.ok(handler);
 
 	await handler("", ctx);
+	await waitFor(() => appliedTitles(pi).includes("Pi"));
 
-	assert.deepEqual(ctx.titles, ["Pi"]);
+	assert.ok(ctx.titles.length > 0);
+	assert.ok(ctx.titles.every((title) => title === "Pi"));
 	assert.equal(pi.entries.at(-1)?.data.title, "Pi");
 });
 
@@ -666,10 +670,43 @@ test("manual /rename-title <text> is applied verbatim", async () => {
 	assert.ok(handler);
 
 	await handler("修复登录页", ctx);
-	assert.equal(ctx.titles.at(-1), "修复登录页");
+	await waitFor(() => ctx.titles.at(-1) === "修复登录页");
 
 	await handler("debug page not found", ctx);
-	assert.equal(ctx.titles.at(-1), "debug page not found");
+	await waitFor(() => ctx.titles.at(-1) === "debug page not found");
+});
+
+test("/rename-title returns at once and generates alongside a running conversation", async () => {
+	const cwd = makeProject({ fallback: { useProjectName: false, prefix: "Pi" } });
+	const pi = makePi();
+	const response = Promise.withResolvers<ReturnType<typeof assistantMessage>>();
+	const ctx = {
+		...makeCtx(cwd),
+		model: { provider: "test", id: "naming" },
+		// Pi hands command handlers a waitForIdle that resolves when the agent run
+		// settles. A mid-run rename must not depend on it.
+		waitForIdle: () => new Promise<void>(() => {}),
+		modelRegistry: {
+			streamSimple() {
+				return { result: () => response.promise };
+			},
+		},
+	};
+	titleRenamer(pi as never);
+	const handler = pi.commands.get("rename-title");
+	assert.ok(handler);
+
+	let returned = false;
+	const call = handler("", ctx).then(() => {
+		returned = true;
+	});
+	await call;
+	assert.equal(returned, true);
+	assert.deepEqual(appliedTitles(pi), []);
+
+	response.resolve(assistantMessage("BUG: ConcurrentRename"));
+	await waitFor(() => appliedTitles(pi).includes("BUG: ConcurrentRename"));
+	assert.equal(ctx.titles.at(-1), "BUG: ConcurrentRename");
 });
 
 test("a low-signal prompt waits for a substantial assistant reply before generating", async () => {
@@ -904,6 +941,7 @@ test("/new clears the herdr tab label instead of leaving the old title", async (
 	try {
 		titleRenamer(pi as never);
 		await pi.commands.get("rename-title")!("Owned Label", ctx);
+		await waitFor(() => appliedTitles(pi).includes("Owned Label"));
 		await emit(pi, "session_shutdown", { reason: "new" }, ctx);
 		assert.deepEqual(tabRenameCalls(pi, ""), [
 			{ command: HERDR_BIN, args: ["tab", "rename", "w1:t9", ""] },
@@ -940,6 +978,7 @@ test("a resumed session keeps the tab label and restores its title", async () =>
 		const handler = pi.commands.get("rename-title");
 		assert.ok(handler);
 		await handler("ResumedTitle", ctx);
+		await waitFor(() => appliedTitles(pi).includes("ResumedTitle"));
 		pi.execCalls.length = 0;
 		ctx.titles.length = 0;
 

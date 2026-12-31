@@ -19,6 +19,8 @@ The title model returns one line in the form `<CODE>: <Title>`.
 /rename-title --reset         allow another automatic rename in this session
 ```
 
+Every `/rename-title` form runs in the background: the command returns at once and never waits for the agent to become idle, so it can be used while a conversation run is still in progress. Results and failures arrive as notifications. A rename that changes the title cancels an in-flight automatic attempt and holds off further automatic naming until it finishes.
+
 ## Configuration
 
 The global configuration is `title-renamer.json` in Pi's active agent directory. In a trusted project, `<cwd>/.pi/title-renamer.json` can override the global values. Defaults:

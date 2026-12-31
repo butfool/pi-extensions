@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.2] - 2026-12-31
+
+- Run `/rename-title` in the background: the command returns immediately instead of waiting for the agent to become idle, so renames can overlap a running conversation.
+
 ## [0.1.1] - 2026-12-31
 
 - Generate titles through Pi's model registry with cancellation and timeouts.

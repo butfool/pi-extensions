@@ -1,6 +1,5 @@
 import type {
 	ExtensionAPI,
-	ExtensionCommandContext,
 	ExtensionContext,
 	SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
@@ -31,8 +30,6 @@ interface RenameResult {
 	applied: boolean;
 }
 
-type RenameCommandContext = ExtensionContext &
-	Partial<Pick<ExtensionCommandContext, "waitForIdle">>;
 type RenameCommandSource = "command" | "input";
 
 interface RenameCommandDedupe {
@@ -493,11 +490,10 @@ async function commitAutoTitle(
 async function handleCommand(
 	pi: ExtensionAPI,
 	args: string,
-	ctx: RenameCommandContext,
+	ctx: ExtensionContext,
 	applyTitle: ApplyTitle,
 	signal: AbortSignal,
 ): Promise<void> {
-	await ctx.waitForIdle?.();
 	signal.throwIfAborted();
 	const loaded = loadConfig(ctx.cwd, { projectTrusted: ctx.isProjectTrusted() });
 	const config = loaded.config;
@@ -600,7 +596,11 @@ export default function titleRenamer(pi: ExtensionAPI): void {
 		});
 	}
 
-	async function runCommand(args: string, ctx: RenameCommandContext, source: RenameCommandSource): Promise<void> {
+	/**
+	 * Start the rename in the background so the command returns immediately and
+	 * runs alongside any in-flight agent run. Results arrive through notifications.
+	 */
+	function runCommand(args: string, ctx: ExtensionContext, source: RenameCommandSource): void {
 		const raw = formatRawRenameCommand(args);
 		if (isDuplicateRenameCommand(commandDedupe, raw, source)) return;
 		const controller = new AbortController();
@@ -614,18 +614,20 @@ export default function titleRenamer(pi: ExtensionAPI): void {
 		}
 
 		commandDedupe.active.add(raw);
-		try {
-			await handleCommand(pi, args, ctx, title.apply, controller.signal);
-		} catch (error) {
-			if (!controller.signal.aborted) {
-				const message = error instanceof Error ? error.message : String(error);
-				ignoreStaleContext(() => notifyWarnings(ctx, [`Title renamer: ${message}`]));
+		void (async () => {
+			try {
+				await handleCommand(pi, args, ctx, title.apply, controller.signal);
+			} catch (error) {
+				if (!controller.signal.aborted) {
+					const message = error instanceof Error ? error.message : String(error);
+					ignoreStaleContext(() => notifyWarnings(ctx, [`Title renamer: ${message}`]));
+				}
+			} finally {
+				if (manual === controller) manual = undefined;
+				commandDedupe.active.delete(raw);
+				commandDedupe.recent = { raw, source, completedAt: Date.now() };
 			}
-		} finally {
-			if (manual === controller) manual = undefined;
-			commandDedupe.active.delete(raw);
-			commandDedupe.recent = { raw, source, completedAt: Date.now() };
-		}
+		})();
 	}
 
 	pi.on("session_start", (event: SessionStartEvent, ctx: ExtensionContext) => {
@@ -770,12 +772,14 @@ export default function titleRenamer(pi: ExtensionAPI): void {
 	pi.on("input", async (event, ctx) => {
 		const parsed = parseRawRenameCommand(event.text);
 		if (!parsed) return { action: "continue" };
-		await runCommand(parsed.args, ctx, "input");
+		runCommand(parsed.args, ctx, "input");
 		return { action: "handled" };
 	});
 
 	pi.registerCommand(RENAME_COMMAND_NAME, {
 		description: "Generate, set, inspect, or reset the Pi terminal title",
-		handler: (args, ctx) => runCommand(args, ctx, "command"),
+		handler: async (args, ctx) => {
+			runCommand(args, ctx, "command");
+		},
 	});
 }
