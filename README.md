@@ -13,6 +13,7 @@ A collection of [Pi](https://pi.dev) coding-agent extensions by butfool. Each ex
 | `pi-hide-provider-keys` | Hide the direct OpenAI and MiniMax API providers by removing their API keys from Pi's process environment. |
 | `pi-image-compress` | Compress images entering a Pi session to WebP before they are stored in conversation history. |
 | `pi-inline-skills` | Invoke Pi skills anywhere in a prompt with `$name` or `/skill:name`. |
+| `pi-lingo` | Review each Pi user prompt for language issues and show a word-level correction card. |
 | `pi-ipc-consent` | Ask the operator for consent on behalf of a script running inside the current Pi session. |
 | `pi-mermaid-image` | Draw mermaid fences in assistant replies as terminal images rendered by the local mermaid-cli (`mmdc`). |
 | `pi-model-picker` | Three-pane model picker for Pi: provider list, model list, and an inspector with per-model thinking levels. |
