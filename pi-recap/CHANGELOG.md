@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.2] - 2026-12-31
+
+- Strip `!` shell output before converting the session to LLM messages, so command output is not sent to the recap model.
+- Abort an in-flight recap on `/tree` navigation and drop the result if the session leaf changed.
+- Let `/recap` replace an automatic recap, and keep an in-flight manual recap when the idle timer fires.
+- Cap each transcript message, the conversation sent to the model, and the stored and displayed summary.
+
 ## [0.4.1] - 2026-12-29
 
 - Register the `recap` entry renderer when the extension loads instead of in `session_start`, so existing recap cards survive `/reload`, where Pi rebuilds the transcript before emitting `session_start`.

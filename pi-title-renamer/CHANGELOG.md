@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.1] - 2026-12-31
+
+- Generate titles through Pi's model registry with cancellation and timeouts.
+- Preserve manual titles during background generation and allow unfinished automatic attempts to retry after reopening a session.
+- Keep title history across session branches, bound historical text processing, and recognize Chinese and other unspaced replies.
+- Clear Herdr tab labels only when this extension set them.
+- Read global configuration from Pi's active agent directory and honor project trust.
+
 ## [0.1.0] - 2026-12-23
 
 First release.

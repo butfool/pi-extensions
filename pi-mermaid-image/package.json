@@ -1,6 +1,6 @@
 {
   "name": "@butcool/pi-mermaid-image",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Draw mermaid fences in Pi replies as terminal images rendered by the local mermaid-cli (mmdc) instead of Unicode diagrams",
   "type": "module",
   "license": "MIT",
@@ -30,6 +30,9 @@
     "extensions": [
       "./src/index.ts"
     ]
+  },
+  "dependencies": {
+    "cross-spawn": "^7.0.6"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.7.0",

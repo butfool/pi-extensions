@@ -8,7 +8,7 @@
 //
 //   /child            the whole tree the current session belongs to
 
-import { basename } from "node:path";
+import { basename, dirname } from "node:path";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { SessionManager, type Theme, type ThemeColor } from "@earendil-works/pi-coding-agent";
 import { Container, Text } from "@earendil-works/pi-tui";
@@ -42,17 +42,40 @@ export function findChildren(sessions: SessionSummary[], parentPath: string): Se
 		.sort((a, b) => b.modified.getTime() - a.modified.getTime());
 }
 
+/** Group the sessions by their parent file once, with each group newest first. */
+function childrenByParent(sessions: readonly SessionSummary[]): Map<string, SessionSummary[]> {
+	const grouped = new Map<string, SessionSummary[]>();
+	for (const session of sessions) {
+		if (session.parentSessionPath === undefined) {
+			continue;
+		}
+		const key = pathKey(session.parentSessionPath);
+		const siblings = grouped.get(key);
+		if (siblings === undefined) {
+			grouped.set(key, [session]);
+		} else {
+			siblings.push(session);
+		}
+	}
+	for (const siblings of grouped.values()) {
+		siblings.sort((a, b) => b.modified.getTime() - a.modified.getTime());
+	}
+	return grouped;
+}
+
 /**
  * Every session below `rootPath`, depth first, newest child first.
  *
  * A cycle would make this recurse forever, so a session already on the path is skipped.
+ * The parent index is built once, so a wide tree does not rescan every session per child.
  */
 export function collectDescendants(sessions: SessionSummary[], rootPath: string): ChildNode[] {
 	const nodes: ChildNode[] = [];
 	const seen = new Set<string>([pathKey(rootPath)]);
+	const grouped = childrenByParent(sessions);
 
 	const walk = (parentPath: string, depth: number): void => {
-		for (const child of findChildren(sessions, parentPath)) {
+		for (const child of grouped.get(pathKey(parentPath)) ?? []) {
 			const key = pathKey(child.path);
 			if (seen.has(key)) {
 				continue;
@@ -152,6 +175,51 @@ export interface TreeRow {
 	ancestor: boolean;
 }
 
+/** True for each node that has no later sibling at its depth before the list climbs out. */
+function lastSiblingFlags(nodes: readonly ChildNode[]): boolean[] {
+	const last: boolean[] = new Array(nodes.length).fill(true);
+	const stack: number[] = [];
+	for (let index = nodes.length - 1; index >= 0; index--) {
+		const depth = nodes[index]?.depth ?? 0;
+		while (stack.length > 0 && (nodes[stack[stack.length - 1] ?? 0]?.depth ?? 0) > depth) {
+			stack.pop();
+		}
+		const next = stack[stack.length - 1];
+		last[index] = next === undefined || (nodes[next]?.depth ?? 0) < depth;
+		stack.push(index);
+	}
+	return last;
+}
+
+/**
+ * The branch prefix of every node, in one pass.
+ *
+ * A column keeps its vertical line only while the ancestor in that column still has a sibling
+ * below it. The node's own branch is `└─` when it is the last sibling and `├─` otherwise.
+ */
+export function branchPrefixes(nodes: readonly ChildNode[]): string[] {
+	const last = lastSiblingFlags(nodes);
+	const ancestorAtDepth = new Map<number, number>();
+	const prefixes: string[] = [];
+
+	for (let index = 0; index < nodes.length; index++) {
+		const node = nodes[index];
+		if (node === undefined || node.depth <= 0) {
+			prefixes.push("");
+			continue;
+		}
+		let prefix = "";
+		for (let depth = 1; depth < node.depth; depth++) {
+			const ancestor = ancestorAtDepth.get(depth);
+			prefix += ancestor !== undefined && last[ancestor] === false ? "│  " : "   ";
+		}
+		prefix += last[index] === false ? "├─ " : "└─ ";
+		prefixes.push(prefix);
+		ancestorAtDepth.set(node.depth, index);
+	}
+	return prefixes;
+}
+
 /** True when no later node shares this node's depth before the list climbs back out. */
 function isLastSibling(nodes: readonly ChildNode[], index: number): boolean {
 	const depth = nodes[index]?.depth ?? 0;
@@ -167,12 +235,7 @@ function isLastSibling(nodes: readonly ChildNode[], index: number): boolean {
 	return true;
 }
 
-/**
- * The branch prefix of one node.
- *
- * A column keeps its vertical line only while the ancestor in that column still has a sibling
- * below it. The node's own branch is `└─` when it is the last sibling and `├─` otherwise.
- */
+/** The branch prefix of one node. */
 export function branchPrefix(nodes: readonly ChildNode[], index: number): string {
 	const node = nodes[index];
 	if (node === undefined || node.depth <= 0) {
@@ -251,9 +314,10 @@ export function renderTree(
 		ancestor: ancestors.has(pathKey(session.path)),
 	});
 
+	const prefixes = branchPrefixes(descendants);
 	return [
 		rowFor(root, "", 0),
-		...descendants.map((node, index) => rowFor(node.session, branchPrefix(descendants, index), node.depth)),
+		...descendants.map((node, index) => rowFor(node.session, prefixes[index] ?? "", node.depth)),
 	];
 }
 
@@ -264,13 +328,14 @@ export function renderLines(
 	ancestors: ChildNode[],
 ): string[] {
 	const lines: string[] = [];
+	const now = new Date();
 
 	lines.push("Current session");
 	lines.push(`  name      ${displayName(current)}`);
 	lines.push(`  id        ${current.id}`);
 	lines.push(`  file      ${basename(current.path)}`);
 	lines.push(`  messages  ${current.messageCount}`);
-	lines.push(`  ${formatTimes(current, new Date())}`);
+	lines.push(`  ${formatTimes(current, now)}`);
 	if (current.firstMessage.length > 0) {
 		lines.push(`  first     ${truncate(current.firstMessage.replace(/\s+/g, " "), 60)}`);
 	}
@@ -292,7 +357,7 @@ export function renderLines(
 			const session = node.session;
 			const indent = "  ".repeat(node.depth);
 			lines.push(
-				`${indent}${displayName(session)}  ${session.id.slice(0, 8)} · ${session.messageCount} msg · ${formatTimes(session, new Date())}`,
+				`${indent}${displayName(session)}  ${session.id.slice(0, 8)} · ${session.messageCount} msg · ${formatTimes(session, now)}`,
 			);
 		}
 	}
@@ -379,6 +444,50 @@ export function renderRow(theme: Theme, row: TreeRow, index: number): string {
 	return `${marker}${prefix}${name}  ${id}${gap}${messages}${gap}${created}${gap}${updated}`;
 }
 
+export type TreeInputResult =
+	| { action: "select"; target: SessionSummary }
+	| { action: "pending"; digits: string }
+	| { action: "close" }
+	| { action: "pass" };
+
+/**
+ * How one terminal input event changes the row-number selection while the panel is open.
+ *
+ * A digit selects its row immediately when no longer row number starts with those digits;
+ * otherwise it waits for more digits or Enter, so rows beyond 9 stay selectable.
+ */
+export function treeSelectionInput(
+	data: string,
+	digits: string,
+	targets: readonly SessionSummary[],
+): TreeInputResult {
+	if (data === "\x1b") {
+		return { action: "close" };
+	}
+	if (data === "\x7f" || data === "\b") {
+		return digits.length === 0 ? { action: "pass" } : { action: "pending", digits: digits.slice(0, -1) };
+	}
+	if (data === "\r" || data === "\n") {
+		if (digits.length === 0) {
+			return { action: "close" };
+		}
+		const target = targets[Number(digits) - 1];
+		return target !== undefined ? { action: "select", target } : { action: "close" };
+	}
+	if (!/^\d+$/.test(data) || (digits.length === 0 && data.startsWith("0"))) {
+		return { action: "pass" };
+	}
+	const nextDigits = digits + data;
+	const value = Number(nextDigits);
+	if (!Number.isSafeInteger(value) || value < 1 || value > targets.length) {
+		return { action: "pass" };
+	}
+	if (value * 10 <= targets.length) {
+		return { action: "pending", digits: nextDigits };
+	}
+	return { action: "select", target: targets[value - 1] as SessionSummary };
+}
+
 /** Register the command that shows the session tree above the editor. */
 export function registerTreeCommand(pi: ExtensionAPI): void {
 	const WIDGET_KEY = "child-sessions";
@@ -413,6 +522,8 @@ export function registerTreeCommand(pi: ExtensionAPI): void {
 				note: "Loading child sessions…",
 				targets: [],
 			};
+			let active = true;
+			let digits = "";
 
 			const showPanel = (): void => {
 				ctx.ui.setWidget(WIDGET_KEY, (tui, theme) => {
@@ -432,9 +543,9 @@ export function registerTreeCommand(pi: ExtensionAPI): void {
 			showPanel();
 
 			// Reading every session file blocks, so it runs after the panel is already on screen.
-			void loadSessions(ctx.cwd, ctx.sessionManager.getSessionDir())
+			void loadSessions(ctx.cwd, dirname(current.path))
 				.then((sessions) => {
-					if (clearWidget === undefined) {
+					if (!active) {
 						return;
 					}
 					const root = findRoot(sessions, current);
@@ -444,34 +555,48 @@ export function registerTreeCommand(pi: ExtensionAPI): void {
 					state.note =
 						descendants.length === 0
 							? "No child sessions."
-							: `${descendants.length} child session${descendants.length === 1 ? "" : "s"} · press a number to switch, Esc to close`;
+							: `${descendants.length} child session${descendants.length === 1 ? "" : "s"} · type a row number, Esc to close`;
 					showPanel();
 				})
 				.catch((error: unknown) => {
+					if (!active) {
+						return;
+					}
 					ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
 					hide();
 				});
 
 			const unsubscribe = ctx.ui.onTerminalInput((data) => {
-				const digit = data.match(/^[1-9]$/)?.[0];
-				if (digit !== undefined) {
-					const target = state.targets[Number(digit) - 1];
-					if (target !== undefined) {
+				if (!active) {
+					return undefined;
+				}
+				const result = treeSelectionInput(data, digits, state.targets);
+				switch (result.action) {
+					case "pending":
+						digits = result.digits;
+						return { consume: true };
+					case "select": {
+						digits = "";
+						const target = result.target;
 						hide();
 						if (target.path !== current.path) {
 							void ctx.switchSession(target.path);
 						}
 						return { consume: true };
 					}
+					case "close":
+						hide();
+						return { consume: true };
+					case "pass":
+						hide();
+						return undefined;
 				}
-				if (data === "\x1b") {
-					hide();
-					return { consume: true };
-				}
-				hide();
-				return undefined;
 			});
 			clearWidget = () => {
+				if (!active) {
+					return;
+				}
+				active = false;
 				unsubscribe();
 				ctx.ui.setWidget(WIDGET_KEY, undefined);
 			};

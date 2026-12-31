@@ -1,6 +1,6 @@
 {
   "name": "@butcool/pi-clone-window",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Clone the current Pi session into a new Herdr tab, pane, or space, and show the tree of sessions it forked",
   "type": "module",
   "license": "MIT",
@@ -35,7 +35,7 @@
     ]
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=1.7.0",
+    "@earendil-works/pi-coding-agent": ">=1.8.0",
     "@earendil-works/pi-tui": "*"
   },
   "devDependencies": {

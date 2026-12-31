@@ -1,4 +1,4 @@
-import * as fs from "node:fs";
+import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { getLatestCompactionEntry, type ExtensionAPI, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
@@ -21,8 +21,9 @@ import {
 import { buildSoftCompaction } from "./soft.ts";
 import { buildCompactionPlan } from "./strategy.ts";
 
-const FRAME_DIR_PATTERN = /^[A-Za-z0-9._-]+$/;
+const FRAME_DIR_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
 const FRAME_FILE_PATTERN = /^frame-\d{3,}\.png$/;
+const FRAME_CACHE_BYTES = 8 * 1024 * 1024;
 
 function withPreviousArchiveSource<T extends { previousSummary?: string }>(
 	preparation: T,
@@ -54,6 +55,9 @@ export default function multiCompact(pi: ExtensionAPI) {
 	const notifiedWarnings = new Set<string>();
 	let indexedLeaf: string | null = null;
 	const archives = new Map<number, SnapcompactArchive>();
+	const frameCache = new Map<string, Buffer>();
+	let cachedFrameBytes = 0;
+	let frameCacheGeneration = 0;
 	const idle = createIdleCompactor(() => {
 		currentConfig = loadConfig().config;
 		return currentConfig;
@@ -89,15 +93,29 @@ export default function multiCompact(pi: ExtensionAPI) {
 		}
 	};
 
-	const readFrame = (
+	const readFrame = async (
 		ctx: Pick<ExtensionContext, "sessionManager">,
 		archive: SnapcompactArchive,
 		filename: string,
-	): Buffer | undefined => {
+	): Promise<Buffer | undefined> => {
 		const filePath = archiveFramePath(ctx.sessionManager.getSessionDir(), archive, filename);
 		if (!filePath) return undefined;
+		const cached = frameCache.get(filePath);
+		if (cached) return cached;
+		const generation = frameCacheGeneration;
 		try {
-			return fs.readFileSync(filePath);
+			const frame = await readFile(filePath);
+			if (generation === frameCacheGeneration && frame.length <= FRAME_CACHE_BYTES && !frameCache.has(filePath)) {
+				while (cachedFrameBytes + frame.length > FRAME_CACHE_BYTES) {
+					const oldest = frameCache.entries().next().value;
+					if (!oldest) break;
+					frameCache.delete(oldest[0]);
+					cachedFrameBytes -= oldest[1].length;
+				}
+				frameCache.set(filePath, frame);
+				cachedFrameBytes += frame.length;
+			}
+			return frame;
 		} catch {
 			return undefined;
 		}
@@ -116,6 +134,9 @@ export default function multiCompact(pi: ExtensionAPI) {
 	pi.on("session_shutdown", async () => {
 		idle.cancel();
 		archives.clear();
+		frameCacheGeneration++;
+		frameCache.clear();
+		cachedFrameBytes = 0;
 		indexedLeaf = null;
 	});
 
@@ -168,6 +189,7 @@ export default function multiCompact(pi: ExtensionAPI) {
 						ctx,
 						config.shake,
 						event.signal,
+						pi.getSettings().images?.blockImages === true,
 					);
 					ctx.ui.notify("multi-compact: Codex remote compaction completed", "info");
 					return { compaction };
@@ -199,17 +221,16 @@ export default function multiCompact(pi: ExtensionAPI) {
 							contextWindow: model?.contextWindow,
 							reserveTokens: event.preparation.settings?.reserveTokens,
 							resize: limits?.images?.resize,
-							maxImages: limits?.images?.maxPerRequest,
+							maxImages: pi.getSettings().images?.blockImages === true ? 0 : Math.min(
+								limits?.images?.maxPerRequest ?? Infinity, limits?.images?.maxPerMessage ?? Infinity,
+							),
+							deferFrameWrites: true,
+							signal: event.signal,
 						},
-					);
-					const stats = built.archive.stats;
-					ctx.ui.notify(
-						`multi-compact: snapcompact archived ${stats.totalChars.toLocaleString()} chars into ${stats.frames} frame${stats.frames === 1 ? "" : "s"} (~${built.summaryTokens.toLocaleString()} tokens)${stats.truncatedChars > 0 ? `, dropped ${stats.truncatedChars.toLocaleString()} chars` : ""}`,
-						"info",
 					);
 					// Oh My Pi's progress guard: a threshold pass that leaves the context above 80% of the
 					// trigger has not made room, so the next configured method runs instead.
-					const tokensAfter = Math.max(0, event.preparation.tokensBefore - built.oldTokens) + built.summaryTokens;
+					const tokensAfter = event.preparation.settings.keepRecentTokens + built.summaryTokens;
 					if (
 						event.reason === "threshold" &&
 						!plan.pinned &&
@@ -221,6 +242,12 @@ export default function multiCompact(pi: ExtensionAPI) {
 						);
 						continue;
 					}
+					await built.saveFrames();
+					const stats = built.archive.stats;
+					ctx.ui.notify(
+						`multi-compact: snapcompact archived ${stats.totalChars.toLocaleString()} chars into ${stats.frames} frame${stats.frames === 1 ? "" : "s"} (~${built.summaryTokens.toLocaleString()} tokens)${stats.truncatedChars > 0 ? `, dropped ${stats.truncatedChars.toLocaleString()} chars` : ""}`,
+						"info",
+					);
 					return { compaction: built.compaction };
 				}
 				if (method === "handoff") {
@@ -253,18 +280,18 @@ export default function multiCompact(pi: ExtensionAPI) {
 			}
 		}
 
-		if (!plan.pinned) {
-			ctx.ui.notify("multi-compact: all configured methods failed; compaction cancelled", "error");
-		}
-		return { cancel: true };
+		ctx.ui.notify("multi-compact: configured methods exhausted; using Pi compaction", "warning");
+		return;
 	});
 
-	pi.on("before_provider_request", (event, ctx) => replayRemoteCompaction(event.payload, ctx));
+	pi.on("before_provider_request", (event, ctx) =>
+		replayRemoteCompaction(event.payload, ctx, pi.getSettings().images?.blockImages === true),
+	);
 
 	pi.on("context", async (event, ctx) => {
 		reindexArchives(ctx);
 		if (archives.size === 0) return;
-		const vision = isVisionModel(ctx.model ?? undefined);
+		const vision = pi.getSettings().images?.blockImages !== true && isVisionModel(ctx.model ?? undefined);
 		const imageLimits = ctx.model?.inputLimits;
 		const liveImages = event.messages.reduce((count, message) => {
 			if (message.role === "compactionSummary") return count;
@@ -272,11 +299,10 @@ export default function multiCompact(pi: ExtensionAPI) {
 			if (!Array.isArray(content)) return count;
 			return count + content.filter((block) => block?.type === "image").length;
 		}, 0);
-		const imageCaps = [imageLimits?.images?.maxPerRequest, imageLimits?.images?.maxPerMessage].filter(
-			(value): value is number => typeof value === "number" && value > 0,
-		);
-		const maxImages =
-			imageCaps.length > 0 ? Math.max(0, Math.min(...imageCaps) - liveImages) : undefined;
+		const perRequest = imageLimits?.images?.maxPerRequest;
+		const perMessage = imageLimits?.images?.maxPerMessage;
+		const remainingImages = perRequest === undefined ? Infinity : Math.max(0, perRequest - liveImages);
+		const maxImages = Math.min(remainingImages, perMessage ?? Infinity);
 		// Half of pi's own request-byte ceiling, matching Oh My Pi's frame payload budget.
 		const requestBudget =
 			typeof imageLimits?.maxRequestBytes === "number" && imageLimits.maxRequestBytes > 0
@@ -287,17 +313,17 @@ export default function multiCompact(pi: ExtensionAPI) {
 			requestBudget ?? Number.POSITIVE_INFINITY,
 		);
 		let changed = false;
-		const messages = event.messages.map((message) => {
+		const messages = await Promise.all(event.messages.map(async (message) => {
 			if (message.role !== "compactionSummary") return message;
 			const timestamp = (message as { timestamp?: number }).timestamp;
 			const archive = typeof timestamp === "number" ? archives.get(timestamp) : undefined;
 			if (!archive) return message;
 			changed = true;
-			const blocks = buildArchiveContent(archive, {
+			const blocks = await buildArchiveContent(archive, {
 				vision,
 				textFallbackChars: currentConfig.snapcompact.textFallbackChars,
 				maxFrameDataBytes: frameDataBudget,
-				...(maxImages === undefined ? {} : { maxImages }),
+				maxImages,
 				readFrame: (filename) => readFrame(ctx, archive, filename),
 			});
 			return {
@@ -305,7 +331,7 @@ export default function multiCompact(pi: ExtensionAPI) {
 				content: blocks,
 				timestamp: timestamp ?? Date.now(),
 			} as unknown as AgentMessage;
-		});
+		}));
 		return changed ? { messages } : undefined;
 	});
 

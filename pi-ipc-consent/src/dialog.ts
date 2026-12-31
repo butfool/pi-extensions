@@ -97,10 +97,12 @@ export function createConsentDialog(options: ConsentDialogOptions): Component & 
 		render(width: number): string[] {
 			const height = Math.max(tui.terminal.rows - HOST_RESERVED_LINES, 1);
 			if (cachedLines && cachedWidth === width && cachedHeight === height) return cachedLines;
-			const optionRows = optionLines(theme, choices, selected, width);
-			const spacious = height - PANEL_CHROME_LINES - optionRows.length - 1;
+			const allOptionRows = optionLines(theme, choices, selected, width);
+			const spacious = height - PANEL_CHROME_LINES - allOptionRows.lines.length - 1;
 			const compact = spacious < MIN_MESSAGE_LINES;
-			const capacity = compact ? height - COMPACT_CHROME_LINES - optionRows.length - 1 : spacious;
+			const chrome = compact ? COMPACT_CHROME_LINES : PANEL_CHROME_LINES;
+			const optionRows = fitOptionRows(allOptionRows, Math.max(height - chrome, 0));
+			const capacity = Math.max(height - chrome - optionRows.length - 1, 0);
 			// Two columns go to the message's bar; markdown lays its rows out in what is left.
 			const body = messageWindow(markdown.render(Math.max(width - 2, 1)), capacity, scrollTop);
 			pageSize = Math.max(body.lines.length - 1, 1);
@@ -119,7 +121,9 @@ export function createConsentDialog(options: ConsentDialogOptions): Component & 
 				choiceCount: choices.length,
 				remaining,
 				compact,
-			}).map((line) => truncateToWidth(line, width));
+			})
+				.map((line) => truncateToWidth(line, width))
+				.slice(0, height);
 			return cachedLines;
 		},
 		handleInput(data: string): void {
@@ -202,7 +206,7 @@ interface MessageWindow {
 
 /** The rows on screen: as many as the terminal leaves room for, from `scroll` down. */
 function messageWindow(rows: readonly string[], capacity: number, scroll: number): MessageWindow {
-	const visible = Math.min(rows.length, Math.max(capacity, MIN_MESSAGE_LINES));
+	const visible = Math.min(rows.length, Math.max(capacity, 0));
 	const offset = Math.min(Math.max(scroll, 0), Math.max(rows.length - visible, 0));
 	return { lines: rows.slice(offset, offset + visible), offset, total: rows.length };
 }
@@ -221,14 +225,23 @@ function titleLine(theme: Theme, width: number, title: string, body: MessageWind
 	return gap > 1 ? left + " ".repeat(gap) + right : left;
 }
 
+interface OptionRows {
+	readonly lines: readonly string[];
+	readonly selectedStart: number;
+	readonly selectedEnd: number;
+}
+
 function optionLines(
 	theme: Theme,
 	choices: readonly ConsentOption[],
 	selected: number,
 	width: number,
-): string[] {
+): OptionRows {
 	const lines: string[] = [];
+	let selectedStart = 0;
+	let selectedEnd = 0;
 	choices.forEach((choice, index) => {
+		if (index === selected) selectedStart = lines.length;
 		const active = index === selected;
 		const marker = active ? theme.fg("accent", "\u258e") : " ";
 		const number = theme.fg(active ? "accent" : "muted", String(index + 1));
@@ -240,8 +253,24 @@ function optionLines(
 				lines.push(band(theme, width, `     ${theme.fg(color, line)}`, active));
 			}
 		}
+		if (index === selected) selectedEnd = lines.length;
 	});
-	return lines;
+	return { lines, selectedStart, selectedEnd };
+}
+
+/** Keep the selected option on screen when the option block is taller than the panel. */
+function fitOptionRows(rows: OptionRows, limit: number): string[] {
+	if (rows.lines.length <= limit) return [...rows.lines];
+	if (limit <= 0) return [];
+	const selectedCount = Math.max(rows.selectedEnd - rows.selectedStart, 1);
+	if (selectedCount >= limit) return rows.lines.slice(rows.selectedStart, rows.selectedStart + limit);
+	let start = rows.selectedStart;
+	let end = rows.selectedEnd;
+	while (end - start < limit && (start > 0 || end < rows.lines.length)) {
+		if (start > 0) start -= 1;
+		if (end - start < limit && end < rows.lines.length) end += 1;
+	}
+	return rows.lines.slice(start, end);
 }
 
 /** One row of an option. The selected option's rows fill the width with `selectedBg`. */

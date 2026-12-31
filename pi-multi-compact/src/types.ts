@@ -95,7 +95,7 @@ export interface MultiCompactDetails {
 		model?: string;
 		stats?: CompactionStats | Record<string, number>;
 		archive?: SnapcompactArchive;
-		remote?: { items: Record<string, unknown>[]; route?: string };
+		remote?: { items: Record<string, unknown>[]; route?: string; imagesBlocked?: true };
 	};
 }
 

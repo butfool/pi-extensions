@@ -1,15 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { Markdown, resetCapabilitiesCache, setCapabilities } from "@earendil-works/pi-tui";
 
-import { cacheKey, imagePath, renderMermaidSync } from "../src/convert.ts";
+import { cacheKey, imagePath, MAX_CACHE_FILES, pruneCache, renderMermaid } from "../src/convert.ts";
 import { rewriteMermaidFences } from "../src/fences.ts";
-import { figureRowLimit, imageLines } from "../src/image.ts";
+import { figureRowLimit, IMAGE_CACHE_LIMIT, imageCacheSize, imageLines } from "../src/image.ts";
 import registerExtension from "../src/index.ts";
 
 // A 1x1 PNG; enough for the dimension reader and the terminal encoders.
@@ -49,21 +49,35 @@ function fakePng(widthPx, heightPx) {
 function withEnv(name, value, run) {
 	const previous = process.env[name];
 	process.env[name] = value;
-	try {
-		return run();
-	} finally {
+	const restore = () => {
 		if (previous === undefined) delete process.env[name];
 		else process.env[name] = previous;
+	};
+	try {
+		const result = run();
+		if (result && typeof result.then === "function") return result.finally(restore);
+		restore();
+		return result;
+	} catch (error) {
+		restore();
+		throw error;
 	}
 }
 
 function withTempCache(run) {
 	const dir = mkdtempSync(join(tmpdir(), "pi-mermaid-image-"));
-	try {
-		return withEnv("XDG_CACHE_HOME", dir, () => run(dir));
-	} finally {
+	const finish = () => {
 		rmSync(dir, { recursive: true, force: true });
 		resetCapabilitiesCache();
+	};
+	try {
+		const result = withEnv("XDG_CACHE_HOME", dir, () => run(dir));
+		if (result && typeof result.then === "function") return result.finally(finish);
+		finish();
+		return result;
+	} catch (error) {
+		finish();
+		throw error;
 	}
 }
 
@@ -81,6 +95,22 @@ test("rewriteMermaidFences rewrites closed fences and leaves the rest alone", ()
 	assert.equal(rewriteMermaidFences("no diagrams here", () => "REPLACED"), undefined);
 	assert.equal(
 		rewriteMermaidFences(text, () => undefined),
+		undefined,
+	);
+	assert.equal(
+		rewriteMermaidFences(["```mermaid title", "graph TD", "````"].join("\n"), (source) => source),
+		"graph TD",
+	);
+	assert.equal(
+		rewriteMermaidFences(["```Mermaid", "graph TD", "```"].join("\n"), () => "REPLACED"),
+		"REPLACED",
+	);
+	assert.equal(
+		rewriteMermaidFences(["```js", "```mermaid", "graph TD", "```", "```"].join("\n"), () => "REPLACED"),
+		undefined,
+	);
+	assert.equal(
+		rewriteMermaidFences(["> ```mermaid", "> graph TD", "> ```"].join("\n"), () => "REPLACED"),
 		undefined,
 	);
 });
@@ -179,17 +209,46 @@ test("a diagram taller than the screen is scaled down to the row limit and keeps
 	});
 });
 
-test("renderMermaidSync reports a missing mmdc without leaving a cache file behind", () => {
-	withTempCache(() => {
-		withEnv("PI_MERMAID_IMAGE_MMDC", join(tmpdir(), "no-such-mmdc-binary"), () => {
-			assert.throws(() => renderMermaidSync("graph TD\nA-->B", cacheKey("graph TD\nA-->B")), /mmdc not found/);
+function writeFakeMmdc(dir) {
+	const bin = join(dir, "fake-mmdc.mjs");
+	writeFileSync(
+		bin,
+		`#!/usr/bin/env node
+import { appendFileSync, writeFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const out = args[args.indexOf("-o") + 1];
+if (process.env.MMDC_LOG) appendFileSync(process.env.MMDC_LOG, "run\\n");
+process.stdin.resume();
+const delay = Number(process.env.MMDC_DELAY_MS || 0);
+setTimeout(() => {
+  writeFileSync(out, Buffer.from(process.env.MMDC_PNG, "base64"));
+}, delay);
+`,
+	);
+	chmodSync(bin, 0o755);
+	return bin;
+}
+
+async function waitFor(check, timeoutMs = 2000) {
+	const start = Date.now();
+	while (Date.now() - start < timeoutMs) {
+		if (check()) return;
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+	throw new Error("timed out");
+}
+
+test("renderMermaid reports a missing mmdc without leaving a cache file behind", async () => {
+	await withTempCache(async () => {
+		await withEnv("PI_MERMAID_IMAGE_MMDC", join(tmpdir(), "no-such-mmdc-binary"), async () => {
+			await assert.rejects(() => renderMermaid("graph TD\nA-->B", cacheKey("graph TD\nA-->B")), /mmdc not found/);
 		});
 	});
 });
 
-test("the transformer keeps the fence when the render cannot finish", () => {
-	withTempCache(() => {
-		withEnv("PI_MERMAID_IMAGE_MMDC", join(tmpdir(), "no-such-mmdc-binary"), () => {
+test("the transformer keeps the fence when the render cannot finish", async () => {
+	await withTempCache(async () => {
+		await withEnv("PI_MERMAID_IMAGE_MMDC", join(tmpdir(), "no-such-mmdc-binary"), async () => {
 			let transformer;
 			const pi = {
 				registerMarkdownTransformer(fn) {
@@ -206,6 +265,79 @@ test("the transformer keeps the fence when the render cannot finish", () => {
 			const context = { messageType: "assistant", isStreaming: false, availableWidth: 80 };
 			assert.equal(transformer(markdown, context), markdown);
 			assert.equal(transformer(markdown, { ...context, messageType: "user" }), markdown);
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			assert.equal(transformer(markdown, context), markdown);
 		});
+	});
+});
+
+test("the final render does not wait for mmdc and one diagram is rendered once", async () => {
+	await withTempCache(async (dir) => {
+		const bin = writeFakeMmdc(dir);
+		const log = join(dir, "mmdc.log");
+		await withEnv("PI_MERMAID_IMAGE_MMDC", bin, async () => {
+			await withEnv("MMDC_LOG", log, async () => {
+				await withEnv("MMDC_PNG", PNG_BASE64, async () => {
+					await withEnv("MMDC_DELAY_MS", "400", async () => {
+						let transformer;
+						registerExtension({
+							registerMarkdownTransformer(fn) {
+								transformer = fn;
+							},
+							on() {},
+							getSettings() {
+								return { markdown: { mermaid: "off" } };
+							},
+						});
+						const markdown = ["```mermaid", "graph TD", "  A-->B", "```"].join("\n");
+						const context = { messageType: "assistant", isStreaming: false, availableWidth: 200 };
+						const started = Date.now();
+						assert.equal(transformer(markdown, context), markdown);
+						assert.equal(transformer(markdown, context), markdown);
+						assert.ok(Date.now() - started < 200, "the transformer returned before mmdc finished");
+						const file = imagePath(cacheKey("graph TD\n  A-->B"));
+						await waitFor(() => existsSync(file));
+						assert.equal(readFileSync(log, "utf8"), "run\n");
+						setCapabilities({ images: null, trueColor: true, hyperlinks: false });
+						const drawn = transformer(markdown, context);
+						assert.notEqual(drawn, markdown);
+						assert.ok(drawn.includes(file), drawn);
+						rmSync(file);
+						assert.equal(transformer(markdown, context), markdown);
+						assert.equal(readFileSync(log, "utf8"), "run\n");
+					});
+				});
+				});
+			});
+		});
+	});
+
+test("pruneCache drops the oldest diagrams once the file limit is exceeded", async () => {
+	await withTempCache(async (dir) => {
+		const cache = join(dir, "pi-mermaid-image");
+		mkdirSync(cache, { recursive: true });
+		for (let index = 0; index < MAX_CACHE_FILES + 2; index++) {
+			const name = `${index.toString(16).padStart(64, "0")}.png`;
+			const file = join(cache, name);
+			writeFileSync(file, Buffer.from(PNG_BASE64, "base64"));
+			const stamp = new Date(1_700_000_000_000 + index * 1000);
+			utimesSync(file, stamp, stamp);
+		}
+		await pruneCache();
+		const left = readdirSync(cache).filter((name) => name.endsWith(".png"));
+		assert.equal(left.length, MAX_CACHE_FILES);
+		assert.equal(left.includes(`${(0).toString(16).padStart(64, "0")}.png`), false);
+	});
+});
+
+test("decoded image cache stays within its limit", () => {
+	withTempCache((dir) => {
+		setCapabilities({ images: null, trueColor: true, hyperlinks: false });
+		for (let index = 0; index < IMAGE_CACHE_LIMIT + 3; index++) {
+			const file = join(dir, `diagram-${index}.png`);
+			writeFileSync(file, Buffer.from(PNG_BASE64, "base64"));
+			imageLines(file, 40);
+		}
+		assert.ok(imageCacheSize() <= IMAGE_CACHE_LIMIT, `cache held ${imageCacheSize()}`);
 	});
 });

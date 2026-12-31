@@ -1,6 +1,6 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 export interface TitleRenamerConfig {
 	enabled: boolean;
@@ -38,7 +38,8 @@ export interface LoadedConfig {
 }
 
 export interface LoadConfigOptions {
-	homeDir?: string;
+	agentDir?: string;
+	projectTrusted?: boolean;
 	readFile?: (filePath: string) => string;
 	exists?: (filePath: string) => boolean;
 }
@@ -276,8 +277,7 @@ export function loadConfig(
 	cwd = process.cwd(),
 	options: LoadConfigOptions = {},
 ): LoadedConfig {
-	const homeDir = options.homeDir ?? os.homedir();
-	const globalPath = path.join(homeDir, ".pi", "agent", "title-renamer.json");
+	const globalPath = path.join(options.agentDir ?? getAgentDir(), "title-renamer.json");
 	const projectPath = path.join(cwd, ".pi", "title-renamer.json");
 	const fsOptions = {
 		readFile:
@@ -289,7 +289,7 @@ export function loadConfig(
 	const warnings: string[] = [];
 	const globalConfig = readConfigFile(globalPath, fsOptions);
 	warnings.push(...globalConfig.warnings);
-	const projectConfig = readConfigFile(projectPath, fsOptions);
+	const projectConfig = options.projectTrusted === false ? { warnings: [] } : readConfigFile(projectPath, fsOptions);
 	warnings.push(...projectConfig.warnings);
 
 	let merged = cloneConfig(DEFAULT_CONFIG);

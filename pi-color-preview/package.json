@@ -1,6 +1,6 @@
 {
   "name": "@butcool/pi-color-preview",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Render inline TrueColor swatches for color literals in Pi's transcript, with a /colors palette inspector and WCAG contrast tools.",
   "keywords": [
     "pi-package",

@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.0.3] - 2026-12-31
+
+- Preserve animation frames and timing and reuse resized pixels for lower-quality encodes.
+
+- Keep `structuredContent` when rewriting a tool result, and compress image blocks inside it, so codemode scripts still receive the image they asked for.
+- Measure images after EXIF orientation, and caption scaled tool-result images with that displayed size and the matching coordinate multiplier.
+- Rotate and resize each image once per target size, then try the quality ladder on clones of that pipeline.
+
 ## [1.0.2] - 2026-11-05
 
 - Publish the rewritten English README, with a Chinese translation in `README.zh-CN.md`, to the npm registry and Pi package directory.

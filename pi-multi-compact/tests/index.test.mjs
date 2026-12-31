@@ -45,7 +45,7 @@ function makePreparation() {
 	};
 }
 
-function makeHarness({ model, complete, entries = [], leafId = "leaf-1" }) {
+function makeHarness({ model, complete, entries = [], leafId = "leaf-1", settings = {} }) {
 	const handlers = new Map();
 	const commands = new Map();
 	const tools = new Map();
@@ -53,6 +53,7 @@ function makeHarness({ model, complete, entries = [], leafId = "leaf-1" }) {
 		on(name, handler) {
 			handlers.set(name, handler);
 		},
+		getSettings: () => settings,
 		registerCommand(name, options) {
 			commands.set(name, options);
 		},
@@ -83,6 +84,12 @@ function makeHarness({ model, complete, entries = [], leafId = "leaf-1" }) {
 			async complete(...args) {
 				if (!complete) throw new Error("unexpected model call");
 				return await complete(...args);
+			},
+			streamSimple(...args) {
+				return { result: async () => {
+					if (!complete) throw new Error("unexpected model call");
+					return complete(...args);
+				} };
 			},
 			async getApiKeyAndHeaders() {
 				return { ok: true, apiKey: "test-key", headers: {} };
@@ -320,9 +327,25 @@ test("Codex V2 compacts through the Pi adapter and replays a persisted checkpoin
 	const replay = await reopened.handlers.get("before_provider_request")({ payload }, reopened.ctx);
 	assert.deepEqual(replay.input, [prefix, requests[0].input.find((item) => item.role === "user"), item, tail]);
 
+	const blocked = makeHarness({ model, complete, entries: [entry], settings: { images: { blockImages: true } } });
+	assert.equal(await blocked.handlers.get("before_provider_request")({ payload }, blocked.ctx), undefined);
+
 	const repeated = await reopened.handlers.get("session_before_compact")(eventFor({ branchEntries: [entry] }), reopened.ctx);
 	assert.equal(repeated.compaction.details.multiCompact.method, "remote");
 	assert.deepEqual(requests[1].input.filter((input) => input.type === "compaction"), [item]);
+
+	const event = eventFor({ branchEntries: [entry] });
+	event.preparation.previousSummary = entry.summary;
+	event.preparation.messagesToSummarize.unshift({
+		role: "user",
+		content: [{ type: "image", data: "fixture", mimeType: "image/png" }],
+		timestamp: 0,
+	});
+	const blockedResult = await blocked.handlers.get("session_before_compact")(event, blocked.ctx);
+	assert.equal(blockedResult.compaction.details.multiCompact.remote.imagesBlocked, true);
+	assert.equal(requests[2].input.some((input) => input.type === "compaction"), false);
+	assert.ok(JSON.stringify(requests[2].input).includes("Image reading is disabled."));
+	assert.ok(!JSON.stringify(requests[2].input).includes("input_image"));
 
 	reopened.ctx.model = textModel;
 	assert.equal(await reopened.handlers.get("before_provider_request")({ payload }, reopened.ctx), undefined);

@@ -113,7 +113,7 @@ export function substituteSkillArguments(
 	let receivedArgument = false;
 
 	const substituted = body.replace(
-		/\$ARGUMENTS(?:\[(\d+)\])?|\$(\d+)|\$([A-Za-z_][A-Za-z0-9_-]*)/g,
+		/\$ARGUMENTS(?:\[(\d+)\](?![\w-])|(?![\w[\]-]))|\$(\d+)(?![\w-])|\$([A-Za-z_][A-Za-z0-9_-]*)/g,
 		(match, bracketIndex: string | undefined, plainIndex: string | undefined, name: string | undefined) => {
 			if (match === "$ARGUMENTS") {
 				hasPlaceholder = true;
@@ -148,8 +148,9 @@ export function substituteSkillArguments(
 				return match;
 			}
 			hasPlaceholder = true;
-			receivedArgument = true;
-			return args[position] ?? "";
+			const value = args[position];
+			if (value !== undefined) receivedArgument = true;
+			return value ?? "";
 		},
 	);
 
@@ -182,19 +183,9 @@ export function expandSkillInvocation(
 	text: string,
 	skills: Map<string, SkillArgumentMetadata>,
 ): string | null {
-	if (!text.startsWith("/")) {
-		return null;
-	}
-
-	const commandText = text.slice(1);
-	const spaceIndex = commandText.indexOf(" ");
-	const commandName = spaceIndex === -1 ? commandText : commandText.slice(0, spaceIndex);
-	if (!commandName.startsWith(SKILL_COMMAND_PREFIX)) {
-		return null;
-	}
-
-	const skillName = commandName.slice(SKILL_COMMAND_PREFIX.length);
-	const rawArguments = spaceIndex === -1 ? "" : commandText.slice(spaceIndex + 1).trim();
+	const invocation = parseSkillInvocation(text);
+	if (!invocation) return null;
+	const { skillName, rawArguments } = invocation;
 
 	const metadata = skills.get(skillName);
 	if (!metadata) {
@@ -209,8 +200,9 @@ export function expandSkillInvocation(
 	return buildSkillBlock(metadata, substitution.body);
 }
 
-function escapeRegExp(value: string): string {
-	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+export function parseSkillInvocation(text: string): { skillName: string; rawArguments: string } | undefined {
+	const match = /^\/skill:([^\s]+)(?:\s+([\s\S]*))?$/.exec(text);
+	return match?.[1] ? { skillName: match[1], rawArguments: match[2]?.trim() ?? "" } : undefined;
 }
 
 /**
@@ -230,121 +222,4 @@ export function skillNameFromCommandValue(value: string): string | undefined {
 		return command.slice(SKILL_COMMAND_PREFIX.length);
 	}
 	return undefined;
-}
-
-/**
- * The argument hint of the skill a completion item points to.
- */
-export function hintForAutocompleteItem(
-	item: { value: string },
-	skills: Map<string, SkillArgumentMetadata>,
-): string | undefined {
-	const name = skillNameFromCommandValue(item.value);
-	if (!name) {
-		return undefined;
-	}
-	return skills.get(name)?.argumentHint;
-}
-
-/**
- * Insert the argument hint at the cursor. The cursor stays in front of the hint, so the
- * first character the user types lands where the hint starts.
- *
- * Returns the given state unchanged when the hint already stands at the cursor, so stacked
- * providers cannot insert it twice.
- */
-export function insertHintAtCursor(state: EditorState, hint: string): EditorState {
-	const line = state.lines[state.cursorLine] ?? "";
-	if (line.slice(state.cursorCol).startsWith(hint)) {
-		return state;
-	}
-	const lines = [...state.lines];
-	lines[state.cursorLine] = `${line.slice(0, state.cursorCol)}${hint}${line.slice(state.cursorCol)}`;
-	return { lines, cursorLine: state.cursorLine, cursorCol: state.cursorCol };
-}
-
-/**
- * Remove the argument hint that directly follows a skill marker.
- * The hint is real text in the editor, it has to disappear before the message is sent.
- */
-export function stripHintsFromText(text: string, skills: Map<string, SkillArgumentMetadata>): string {
-	let result = text;
-	for (const metadata of skills.values()) {
-		if (!metadata.argumentHint) {
-			continue;
-		}
-		const name = escapeRegExp(metadata.name);
-		const hint = escapeRegExp(metadata.argumentHint);
-		const pattern = new RegExp(`((?:/skill:|\\$)${name})([ \\t]*)${hint}`, "g");
-		result = result.replace(pattern, "$1$2");
-	}
-	return result;
-}
-
-/**
- * The command text a hint belongs to.
- * `skill:demo` becomes `/skill:demo`, the inline marker stays as it is.
- */
-export function markerForCommandValue(value: string): string | undefined {
-	if (value.startsWith("$")) {
-		return value;
-	}
-	if (value.startsWith("/skill:")) {
-		return value;
-	}
-	if (value.startsWith(SKILL_COMMAND_PREFIX)) {
-		return `/${value}`;
-	}
-	return undefined;
-}
-
-/**
- * Remove every occurrence of the given text.
- */
-export function removeText(text: string, needle: string): string {
-	if (needle === "") {
-		return text;
-	}
-	return text.split(needle).join("");
-}
-
-/**
- * Style the argument hint that sits at the end of an editor line, so it reads as a grey
- * placeholder instead of as typed text.
- *
- * The editor draws a cursor block over the first character of the hint, which splits the hint
- * in the rendered line, so the rest of the hint is styled on its own.
- */
-export function dimHintInLine(line: string, hint: string, dim: (text: string) => string): string {
-	if (line.includes(hint)) {
-		return line.replace(hint, dim(hint));
-	}
-
-	const rest = hint.slice(1);
-	if (rest.length > 0 && line.includes(rest)) {
-		return line.replace(rest, dim(rest));
-	}
-
-	return line;
-}
-
-/**
- * True when the text mentions a skill through `/skill:<name>` or `$<name>`.
- */
-export function containsSkillMarker(text: string, skills: Map<string, SkillArgumentMetadata>): boolean {
-	if (text.includes(`/${SKILL_COMMAND_PREFIX}`)) {
-		return true;
-	}
-	for (const name of skills.keys()) {
-		const marker = `$${name}`;
-		let index = text.indexOf(marker);
-		while (index !== -1) {
-			const next = text[index + marker.length];
-			if (next === undefined || !/[\w-]/.test(next)) {
-				return true;
-			}
-			index = text.indexOf(marker, index + 1);
-		}
-	}
-	return false;
 }

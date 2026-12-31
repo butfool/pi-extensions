@@ -83,7 +83,7 @@ export async function buildHandoffCompaction(
 	const messages = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages];
 	const oldTokens = estimateAgentMessagesTokens(messages);
 	const prompt = buildHandoffPrompt(preparation, focus);
-	const response = await ctx.modelRegistry.complete(
+	const response = await ctx.modelRegistry.streamSimple(
 		model,
 		{
 			systemPrompt: "You write concise, accurate handoff briefings for coding agents.",
@@ -101,8 +101,9 @@ export async function buildHandoffCompaction(
 			cacheRetention: "none",
 			sessionId: uuidv7(),
 		},
-	);
-	if (response.stopReason === "error") {
+	).result();
+	signal.throwIfAborted();
+	if (response.stopReason === "error" || response.stopReason === "aborted") {
 		throw new Error(response.errorMessage ?? "handoff request failed");
 	}
 	if (response.stopReason === "length") {

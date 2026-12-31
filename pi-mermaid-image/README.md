@@ -29,11 +29,11 @@ pi install npm:@butcool/pi-mermaid-image
 
 ## How it works
 
-- The extension registers a Markdown transformer for assistant text, which replaces each closed ```` ```mermaid ```` / `~~~mermaid` fence with the terminal's inline image sequence once its PNG exists in the cache.
-- Pi has no assistant-text renderer and no way to redraw a finished message, so the image is injected as a Kitty or iTerm2 line built with pi-tui's own encoder; pi-tui's Markdown passes image lines through without wrapping. While a reply streams the fence stays as written and `mmdc` runs in the background (`-i -` on stdin, `-b white -q --scale 3`); if the image is still missing when the stream ends, that final render waits for `mmdc` and then shows the image in place.
+- The extension registers a Markdown transformer for assistant text. Closed top-level ```` ```mermaid ```` / `~~~mermaid` fences are found with the same Marked lexer Pi uses, including an info string after `mermaid` and a closing fence longer than the opener. Each closed fence is replaced with the terminal's inline image sequence once its PNG exists in the cache. Fences inside lists, blockquotes, or other code blocks stay as written.
+- Pi has no assistant-text renderer, so the image is injected as a Kitty or iTerm2 line built with pi-tui's own encoder; pi-tui's Markdown passes image lines through without wrapping. The transformer never waits on `mmdc`: a missing diagram stays as source while `mmdc` runs in the background (`-i -` on stdin, `-b white -q --scale 3`). The same diagram is rendered once even if several redraws ask for it. When the PNG lands, the transcript is redrawn and the fence becomes the image.
 - Each image is fitted like Pi's own `Image` component into a box bounded by the available width and by `floor((terminal rows − 3) × 0.8)` rows, the same share of the screen omp's figure box allows. A taller diagram is scaled down uniformly to that height. Its occupied rows are filled with zero-width reset lines because Markdown drops empty lines inside a paragraph.
 - Every drawn image is followed by an `Open in image viewer` link to the cached PNG (`file://…`; on a terminal without OSC 8 links the path is printed instead). Clicking the link opens the PNG in the system's default image viewer.
-- PNGs are cached by the SHA-256 of the mermaid source in `$XDG_CACHE_HOME/pi-mermaid-image` (default `~/.cache/pi-mermaid-image`). Delete that directory to force a re-render.
+- PNGs are cached by the SHA-256 of the mermaid source in `$XDG_CACHE_HOME/pi-mermaid-image` (default `~/.cache/pi-mermaid-image`). The cache keeps at most 64 diagrams and 64 MiB; the oldest files are removed after a new render. At most 16 decoded images stay in memory. Delete the cache directory to force a re-render.
 - At most two `mmdc` processes run at once. A conversion that fails or takes over 20 seconds leaves that diagram as source, shows a warning once, and is not retried for the rest of the session.
 - Renders need no network: when `PUPPETEER_EXECUTABLE_PATH` is unset, an installed Chrome, Chromium, Microsoft Edge, or Brave is used and Puppeteer's own browser download stays disabled.
 
@@ -41,5 +41,5 @@ pi install npm:@butcool/pi-mermaid-image
 
 - Interactive mode only.
 - Only closed mermaid fences in assistant text are converted; Mermaid in user messages, tool results, custom messages, or summaries is untouched.
-- The first render of a diagram blocks the final render of its reply while `mmdc` draws it (about two to three seconds here, Chromium startup included). Later renders, including restored sessions and resizes, come from the cache.
+- The first render of a diagram leaves the fence on screen until `mmdc` finishes (about two to three seconds here, Chromium startup included). The reply itself is not blocked. Later renders, including restored sessions and resizes, come from the cache.
 - Each new diagram spawns Chromium through `mmdc`.

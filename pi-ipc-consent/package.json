@@ -1,6 +1,6 @@
 {
   "name": "@butcool/pi-ipc-consent",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Ask the operator for consent on behalf of a script running inside the current Pi session",
   "type": "module",
   "license": "MIT",
@@ -43,7 +43,8 @@
     "typescript": "^7.0.2"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.mjs"
   },
   "engines": {
     "node": ">=22"

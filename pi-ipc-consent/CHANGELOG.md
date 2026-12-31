@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1] - 2026-12-31
+
+- Request lines are framed by bytes and decoded as UTF-8 only after the line is complete, so a multi-byte character split across writes is kept and the 64 KiB limit counts bytes.
+- `session_shutdown` and a client disconnect dismiss a panel that is still waiting, and the waiting connection is closed with the session.
+- A live socket for the same session is not replaced. Closing a server removes the socket file only when that server still owns it.
+- The panel stays within the rows the terminal leaves it, including when option descriptions are long.
+
 ## [0.6.0] - 2026-12-30
 
 - The request line requires `app`: the calling application names itself (non-empty, at most 60 characters), and the panel and the transcript record show it (`请求来自 <app> · …`, `外部脚本确认 · <app> · <title> → <option>`), so the operator can tell which application is asking. The value is the caller's own claim and is not verified; a request without it is rejected.

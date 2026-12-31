@@ -1,5 +1,5 @@
 import { recordUsage, selectSideModel, withSessionFallback } from "./side-model.ts";
-import { uuidv7, type Message, type ToolResultMessage } from "@earendil-works/pi-ai";
+import { uuidv7, type Api, type AssistantMessage, type Message, type Model, type ToolResultMessage } from "@earendil-works/pi-ai";
 import {
 	buildSessionContext,
 	convertToLlm,
@@ -8,7 +8,7 @@ import {
 	type ExtensionAPI,
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { Box, Markdown, Spacer, Text, TruncatedText } from "@earendil-works/pi-tui";
+import { Box, Markdown, Spacer, TruncatedText, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -29,6 +29,13 @@ const TICK_MS = 30_000;
 const MIN_BRANCH_LEN = 4;
 const MAX_CARD_LINES = 5;
 const MAX_TOOL_ARGS_CHARS = 200;
+export const MAX_MESSAGE_CHARS = 2_000;
+export const MAX_INPUT_CHARS = 24_000;
+export const MAX_SUMMARY_CHARS = 400;
+const OUTPUT_TOKENS = 512;
+const TRANSPORT_ALLOWANCE_BYTES = 1536;
+
+type SessionMessage = ReturnType<typeof buildSessionContext>["messages"][number];
 
 function readConfig(): Config {
 	try {
@@ -75,7 +82,26 @@ function toolOutcome(result: ToolResultMessage): string {
 	return fields.join(", ");
 }
 
-function buildConversation(messages: Message[]): string {
+function clipText(text: string, limit: number): string {
+	if (text.length <= limit) return text;
+	return `${text.slice(0, Math.max(0, limit - 1))}…`;
+}
+
+/** Drop `!` shell output before convertToLlm turns the command into a user message. */
+export function stripShellOutput(messages: readonly SessionMessage[]): SessionMessage[] {
+	return messages.map((message) => {
+		if (message.role !== "bashExecution") return message;
+		const { fullOutputPath: _path, fullOutputError: _error, ...rest } = message;
+		return { ...rest, output: "", truncated: false };
+	});
+}
+
+export function clipSummary(summary: string): string {
+	const paragraph = summary.replace(/\s+/g, " ").trim();
+	return clipText(paragraph, MAX_SUMMARY_CHARS);
+}
+
+export function buildConversation(messages: Message[]): string {
 	const lines: string[] = [];
 	const pending = new Map<string, { name: string; line: number }>();
 	for (const m of messages) {
@@ -97,7 +123,8 @@ function buildConversation(messages: Message[]): string {
 						.filter((b) => b.type === "text")
 						.map((b) => b.text)
 						.join("\n");
-		if (text.trim()) lines.push(`${m.role === "user" ? "User" : "Assistant"}: ${text.trim()}`);
+		const clipped = clipText(text.trim(), MAX_MESSAGE_CHARS);
+		if (clipped) lines.push(`${m.role === "user" ? "User" : "Assistant"}: ${clipped}`);
 		if (m.role !== "assistant") continue;
 		for (const block of m.content) {
 			if (block.type !== "toolCall") continue;
@@ -107,7 +134,14 @@ function buildConversation(messages: Message[]): string {
 			lines.push(`Tool ${block.name} called with ${preview}`);
 		}
 	}
-	return lines.join("\n\n");
+	const conversation = lines.join("\n\n");
+	if (conversation.length <= MAX_INPUT_CHARS) return conversation;
+	const omitted = "[earlier conversation omitted]\n\n";
+	return omitted + conversation.slice(conversation.length - (MAX_INPUT_CHARS - omitted.length));
+}
+
+export function conversationForRecap(messages: readonly SessionMessage[]): string {
+	return buildConversation(convertToLlm(stripShellOutput(messages)));
 }
 
 function summaryPrompt(conversation: string): string {
@@ -124,14 +158,56 @@ function summaryPrompt(conversation: string): string {
 	].join("\n");
 }
 
+export function promptForModel(conversation: string, model: Pick<Model<Api>, "contextWindow" | "inputLimits">): string {
+	// UTF-8 bytes bound the token count for byte-level tokenizers. Leave room
+	// for the reply and the provider's message envelope.
+	const contextBudget = Number.isFinite(model.contextWindow) && model.contextWindow > 0
+		? model.contextWindow - OUTPUT_TOKENS - 16
+		: Infinity;
+	const requestLimit = model.inputLimits?.maxRequestBytes ?? Infinity;
+	const contextBytes = Math.min(MAX_INPUT_CHARS, contextBudget);
+	const requestBytes = requestLimit - TRANSPORT_ALLOWANCE_BYTES;
+	const fits = (prompt: string) =>
+		Buffer.byteLength(prompt) <= contextBytes && Buffer.byteLength(JSON.stringify(prompt)) <= requestBytes;
+	const full = summaryPrompt(conversation);
+	if (fits(full)) return full;
+	let prompt = summaryPrompt("");
+	if (!fits(prompt)) throw new Error("The selected model's input limit is too small for a recap");
+
+	const input = Buffer.from(conversation);
+	let low = 1;
+	let high = Math.min(input.length, contextBytes);
+	while (low <= high) {
+		const size = Math.floor((low + high) / 2);
+		let start = input.length - size;
+		while (start < input.length && (input[start]! & 0xc0) === 0x80) start++;
+		const candidate = summaryPrompt("[earlier conversation omitted]\n\n" + input.subarray(start).toString("utf8"));
+		if (fits(candidate)) {
+			prompt = candidate;
+			low = size + 1;
+		} else {
+			high = size - 1;
+		}
+	}
+	return prompt;
+}
+
+export function recapBodyLines(text: string, width: number): string[] {
+	const lines = wrapTextWithAnsi(text, Math.max(1, width));
+	if (lines.length <= MAX_CARD_LINES) return lines;
+	const visible = lines.slice(0, MAX_CARD_LINES);
+	visible[MAX_CARD_LINES - 1] = truncateToWidth(visible[MAX_CARD_LINES - 1]! + "…", width);
+	return visible;
+}
+
 export default function (pi: ExtensionAPI) {
 	let lastActivity = Date.now();
 	let firedThisIdle = false;
 	let timer: ReturnType<typeof setInterval> | null = null;
 	let lastModel: ExtensionContext["model"];
 
-	// In-flight generation, aborted on shutdown and when a new agent run starts so a
-	// stale recap never lands on a replaced session or mid-run.
+	// In-flight generation, aborted on shutdown, tree navigation, and when a new agent
+	// run starts so a stale recap never lands on a replaced session, branch, or mid-run.
 	let inflight: AbortController | null = null;
 
 	function abortInflight() {
@@ -140,7 +216,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	// Resolves null when generation was skipped (no model / nothing to summarize; already notified).
-	async function generateSummary(ctx: ExtensionContext, signal: AbortSignal): Promise<string | null> {
+	async function generateSummary(ctx: ExtensionContext, signal: AbortSignal): Promise<AssistantMessage | null> {
 		const cfg = readConfig();
 		const preferences =
 			cfg.model && typeof cfg.model.provider === "string" && typeof cfg.model.id === "string"
@@ -159,13 +235,12 @@ export default function (pi: ExtensionAPI) {
 			return null;
 		}
 		// Active context only: compaction summary + kept messages, not pre-compaction history.
-		const conversation = buildConversation(convertToLlm(buildSessionContext(ctx.sessionManager.getBranch()).messages));
+		const conversation = conversationForRecap(buildSessionContext(ctx.sessionManager.getBranch()).messages);
 		if (!conversation.trim()) {
 			ctx.ui.notify("recap: nothing to summarize yet", "info");
 			return null;
 		}
-		const prompt = summaryPrompt(conversation);
-		return withSessionFallback(session, model, (m) => request(ctx, m, prompt, signal), { signal });
+		return withSessionFallback(session, model, (m) => request(ctx, m, promptForModel(conversation, m), signal), { signal });
 	}
 
 	async function request(
@@ -173,7 +248,7 @@ export default function (pi: ExtensionAPI) {
 		model: NonNullable<ExtensionContext["model"]>,
 		prompt: string,
 		signal: AbortSignal,
-	): Promise<string> {
+	): Promise<AssistantMessage> {
 		// streamSimple takes provider-neutral options, so `reasoning` applies to every API.
 		const response = await ctx.modelRegistry
 			.streamSimple(
@@ -189,38 +264,43 @@ export default function (pi: ExtensionAPI) {
 				},
 				{
 					reasoning: "low",
+					maxTokens: Math.min(OUTPUT_TOKENS, model.maxTokens || OUTPUT_TOKENS),
 					cacheRetention: "none",
 					sessionId: uuidv7(),
 					signal,
 				},
 			)
 			.result();
-		recordUsage(pi, "recap", response);
-		if (signal.aborted) return "";
+		signal.throwIfAborted();
 		// Provider/auth failures resolve with stopReason 'error'/'aborted' rather than throwing.
 		if (response.stopReason === "error" || response.stopReason === "aborted") {
 			throw new Error(response.errorMessage || `request ${response.stopReason}`);
 		}
-		return response.content
-			.filter((c): c is { type: "text"; text: string } => c.type === "text")
-			.map((c) => c.text)
-			.join("\n");
+		return response;
 	}
 
-	async function injectRecap(ctx: ExtensionContext) {
+	async function injectRecap(ctx: ExtensionContext, kind: "manual" | "auto") {
+		// Auto-recap yields to any request already running. `/recap` replaces an
+		// auto-recap, and a second manual request replaces the first.
+		if (kind === "auto" && inflight) return;
 		abortInflight();
 		const controller = new AbortController();
 		inflight = controller;
+		const leafId = ctx.sessionManager.getLeafId();
 		try {
-			const summary = await generateSummary(ctx, controller.signal);
-			if (controller.signal.aborted || summary === null) return;
-			if (!summary.trim()) {
+			const response = await generateSummary(ctx, controller.signal);
+			if (controller.signal.aborted || response === null || ctx.sessionManager.getLeafId() !== leafId) return;
+			// Usage appends its own entry and advances the leaf, so validate the
+			// branch before accounting for this request.
+			recordUsage(pi, "recap", response);
+			const visible = clipSummary(response.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n"));
+			if (!visible) {
 				ctx.ui.notify("recap: model returned an empty summary", "warning");
 				return;
 			}
-			pi.appendEntry(ENTRY_TYPE, { summary, ts: Date.now() });
+			pi.appendEntry(ENTRY_TYPE, { summary: visible, ts: Date.now() });
 		} catch (error) {
-			// An aborted request (shutdown, new turn) is expected; don't surface it.
+			// An aborted request (shutdown, tree navigation, new turn) is expected; don't surface it.
 			if (controller.signal.aborted) return;
 			throw error;
 		} finally {
@@ -242,8 +322,9 @@ export default function (pi: ExtensionAPI) {
 					e.type === "message" || e.type === "custom_message" || (e.type === "custom" && e.customType === ENTRY_TYPE),
 			);
 		if (last?.type === "custom") return;
+		if (inflight) return;
 		firedThisIdle = true;
-		await injectRecap(ctx);
+		await injectRecap(ctx, "auto");
 	}
 
 	// Registered at load time, not in `session_start`: on `/reload` and session
@@ -251,7 +332,9 @@ export default function (pi: ExtensionAPI) {
 	// renderer registered there is missing while existing recap entries render and
 	// they never come back.
 	pi.registerEntryRenderer(ENTRY_TYPE, (entry, opts, theme) => {
-		const data = entry.data as { summary: string; ts: number };
+		const data = entry.data as { summary?: string; ts: number } | undefined;
+		if (typeof data?.summary !== "string") return undefined;
+		const summary = data.summary;
 		// Theme-aware bg: same token pi's own summary cards (compaction, branch)
 		// use, so the card stands out appropriately in every theme.
 		const box = new Box(1, 1, (s) => theme.bg("customMessageBg", s));
@@ -261,19 +344,18 @@ export default function (pi: ExtensionAPI) {
 		box.addChild(new Spacer(1));
 		const body = (s: string) => theme.fg("customMessageText", s);
 		if (opts.expanded) {
-			box.addChild(new Markdown(data.summary, 0, 0, getMarkdownTheme(), { color: body }));
+			box.addChild(new Markdown(summary, 0, 0, getMarkdownTheme(), { color: body }));
 		} else {
 			const wrap = readConfig().wrap !== false;
-			const lines = data.summary
-				.split("\n")
-				.map((line) => line.trim())
-				.filter(Boolean);
-			if (lines.length > MAX_CARD_LINES) {
-				const overflowLine = lines[MAX_CARD_LINES - 1];
-				if (overflowLine !== undefined) lines[MAX_CARD_LINES - 1] = overflowLine + " …";
-			}
-			for (const line of lines.slice(0, MAX_CARD_LINES)) {
-				box.addChild(wrap ? new Text(body(line), 0, 0) : new TruncatedText(body(line)));
+			if (wrap) {
+				box.addChild({
+					invalidate() {},
+					render: width => recapBodyLines(summary, width).map(body),
+				});
+			} else {
+				for (const line of summary.split("\n").slice(0, MAX_CARD_LINES)) {
+					box.addChild(new TruncatedText(body(line)));
+				}
 			}
 		}
 		return box;
@@ -313,6 +395,16 @@ export default function (pi: ExtensionAPI) {
 		lastModel = event.model;
 	});
 
+	pi.on("session_before_tree", () => {
+		abortInflight();
+	});
+
+	pi.on("session_tree", () => {
+		abortInflight();
+		lastActivity = Date.now();
+		firedThisIdle = false;
+	});
+
 	pi.on("session_shutdown", async () => {
 		abortInflight();
 		lastModel = undefined;
@@ -326,7 +418,7 @@ export default function (pi: ExtensionAPI) {
 		description: "Inject a conversation recap into the transcript (generates if needed)",
 		handler: async (_args, ctx) => {
 			ctx.ui.notify("Generating recap...", "info");
-			await injectRecap(ctx);
+			await injectRecap(ctx, "manual");
 		},
 	});
 

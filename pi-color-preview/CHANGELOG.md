@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.1] - 2026-12-31
+
+- Judge WCAG AA/AAA from the exact contrast ratio. A ratio that only reaches the threshold after rounding no longer passes.
+- Composite translucent colors over white, and composite a translucent foreground over the background in `check_contrast`, before contrast and swatches are computed.
+- Scan ANSI state once while highlighting a line instead of rescanning the prefix before every literal.
+- Restore the original Markdown `renderInlineTokens` on session shutdown, and reinstall the wrapper on the next session start.
+- Report unrecognized colors from `/colors`, `preview_colors`, and `check_contrast` instead of dropping them.
+
 ## [0.1.0] - 2026-12-29
 
 First release of this fork as `@butcool/pi-color-preview`, imported from [`PedroRojasF/pi-color-preview`](https://github.com/PedroRojasF/pi-color-preview) 1.0.1.

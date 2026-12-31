@@ -26,8 +26,20 @@ pi -e ./pi-hide-provider-keys
 
 ## Behaviour
 
-- Deletes `OPENAI_API_KEY`, `MINIMAX_API_KEY` and `MINIMAX_CN_API_KEY` from `process.env` when the extension is loaded.
-- Does not touch the parent shell environment or any other application.
+- Deletes `OPENAI_API_KEY`, `MINIMAX_API_KEY` and `MINIMAX_CN_API_KEY` from this Pi process's `process.env` when the extension module loads.
+- Does not touch the parent shell environment, other applications, or keys stored in Pi's own config files.
+- Commands Pi starts after the extension loads inherit the modified process environment, because Pi copies the current `process.env` when it spawns them.
+
+## Scope
+
+The change is limited to the environment of the Pi process that loaded the extension. It does not:
+
+- Remove the variables from the parent shell, or from processes that were already running.
+- Edit shell startup files. A command that starts a login shell can export the variables again from those files.
+- Hide providers configured with their own keys in Pi settings or `models.json`.
+- Use a provider-unregister API. Pi's public `unregisterProvider` only removes a provider an extension registered; it does not hide a built-in provider.
+
+Use this extension when the goal is to keep Pi from discovering the direct OpenAI and MiniMax providers through these environment variables. Clearing the variables in the parent shell before starting Pi is a separate step, and it affects that shell.
 
 ## Configured providers
 

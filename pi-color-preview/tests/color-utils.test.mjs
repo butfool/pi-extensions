@@ -9,6 +9,7 @@ import {
   PRESET_PALETTES,
   formatPaletteBlock,
   sanitizeLabel,
+  activeSgrBefore,
 } from "../src/color-utils.ts";
 
 test("parseColor: Hex variations", () => {
@@ -63,6 +64,23 @@ test("parseColor: invalid input returns null", () => {
   assert.equal(parseColor("rgb(a, b, c)"), null);
 });
 
+test("WCAG level uses the exact contrast, not the rounded display value", () => {
+  const blue = parseColor("#0038FF");
+  assert.ok(getContrastRatio(blue.luminance, 1) < 7);
+  assert.equal(blue.wcagLevel, "AA");
+});
+
+test("translucent colors are composited over white before contrast", () => {
+  const clear = parseColor("rgba(0, 0, 0, 0)");
+  assert.equal(clear?.rgb.a, 0);
+  assert.equal(clear?.luminance, 1);
+  assert.equal(clear?.bestTextColor, "#000000");
+
+  const half = parseColor("rgba(0, 0, 0, 0.5)");
+  assert.equal(half?.rgb.a, 0.5);
+  assert.ok(half.luminance > 0 && half.luminance < 1);
+});
+
 test("WCAG Contrast & Luminance calculation", () => {
   const blackLum = getRelativeLuminance(0, 0, 0);
   const whiteLum = getRelativeLuminance(255, 255, 255);
@@ -99,4 +117,9 @@ test("formatPaletteBlock strips control characters from labels and title", () =>
   assert.ok(!output.includes("\u001b]8;;"));
   assert.ok(output.includes("lbl"));
   assert.equal(sanitizeLabel("\u0000a\u001fb\u007f"), "ab");
+});
+
+test("activeSgrBefore keeps sequences after the last reset", () => {
+  const text = "\x1b[31mred\x1b[0m\x1b[48;2;1;2;3mplain";
+  assert.equal(activeSgrBefore(text, text.length), "\x1b[48;2;1;2;3m");
 });

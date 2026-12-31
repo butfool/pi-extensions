@@ -1,4 +1,5 @@
-import * as fs from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { CompactionResult, SessionEntry } from "@earendil-works/pi-coding-agent";
@@ -175,12 +176,11 @@ export function planArchive(lines: string[], config: SnapcompactConfig): Archive
 
 	const charsPerLine = Math.max(1, config.charsPerLine);
 	const edgeLines = archiveEdgeChars(config) > 0 ? Math.max(1, Math.floor(archiveEdgeChars(config) / charsPerLine)) : 0;
-	let headCount = Math.min(edgeLines, Math.max(0, lines.length - 1));
-	let tailCount = Math.min(edgeLines, Math.max(0, lines.length - headCount - 1));
-	if (headCount + tailCount >= lines.length) {
-		headCount = Math.floor(lines.length / 2);
-		tailCount = lines.length - headCount;
+	if (capacity === 0 && lines.length <= edgeLines * 2) {
+		return { textHead: restoreNewlines(lines.join("")), textTail: "", frameLineGroups: [], truncatedChars: 0 };
 	}
+	const headCount = Math.min(edgeLines, lines.length - 1);
+	const tailCount = Math.min(edgeLines, lines.length - headCount - 1);
 	const headLines = lines.slice(0, headCount);
 	const tailLines = tailCount > 0 ? lines.slice(lines.length - tailCount) : [];
 	let middle = lines.slice(headCount, lines.length - tailCount);
@@ -214,18 +214,16 @@ function formatFiles(preparation: CompactionPreparation, maxFiles = 40): string 
 	return `${entries.slice(0, maxFiles).join("\n")}\n[... ${entries.length - maxFiles} more files omitted ...]`;
 }
 
-export function latestArchiveSource(branchEntries: SessionEntry[]): string | undefined {
+function latestArchive(branchEntries: SessionEntry[]): SnapcompactArchive | undefined {
 	for (let i = branchEntries.length - 1; i >= 0; i--) {
 		const entry = branchEntries[i];
-		if (entry?.type !== "compaction") continue;
-		const archive = archiveFromDetails(entry.details);
-		return archive?.sourceText || undefined;
+		if (entry?.type === "compaction") return archiveFromDetails(entry.details);
 	}
 	return undefined;
 }
 
-function previousArchiveSource(branchEntries: SessionEntry[]): string | undefined {
-	return latestArchiveSource(branchEntries);
+export function latestArchiveSource(branchEntries: SessionEntry[]): string | undefined {
+	return latestArchive(branchEntries)?.sourceText || undefined;
 }
 
 export interface FrameLimitInput {
@@ -274,22 +272,19 @@ export function leavesHeadroom(tokensAfter: number, contextWindow?: number, rese
  */
 export function collectUserPrompts(messages: AgentMessage[], maxChars: number): string {
 	if (maxChars <= 0) return "";
-	const prompts: string[] = [];
+	const prompts = new Set<string>();
+	let used = 0;
 	for (let index = messages.length - 1; index >= 0; index--) {
 		const message = messages[index];
 		if (message?.role !== "user") continue;
 		const text = condenseText(contentToText(message.content), 4000).trim();
-		if (!text || prompts.includes(text)) continue;
-		prompts.push(text);
+		if (!text || prompts.has(text)) continue;
+		const size = text.length + (prompts.size ? 2 : 0);
+		if (used + size > maxChars) break;
+		prompts.add(text);
+		used += size;
 	}
-	const kept: string[] = [];
-	let used = 0;
-	for (const prompt of prompts) {
-		if (used + prompt.length + 2 > maxChars) break;
-		kept.push(prompt);
-		used += prompt.length + 2;
-	}
-	return kept.join("\n\n");
+	return [...prompts].join("\n\n");
 }
 
 function buildLeadIn(
@@ -351,6 +346,7 @@ function buildLeadIn(
 export interface SnapcompactBuildResult {
 	compaction: CompactionResult;
 	archive: SnapcompactArchive;
+	saveFrames(): Promise<void>;
 	oldTokens: number;
 	summaryTokens: number;
 	savingsTokens: number;
@@ -365,6 +361,8 @@ export interface SnapcompactBuildOptions {
 	reserveTokens?: number | undefined;
 	resize?: { maxWidth?: number | undefined; maxHeight?: number | undefined } | undefined;
 	maxImages?: number | undefined;
+	deferFrameWrites?: boolean;
+	signal?: AbortSignal;
 }
 
 export async function buildSnapcompactCompaction(
@@ -392,7 +390,8 @@ export async function buildSnapcompactCompaction(
 		);
 	}
 	const transcript = condensed.text;
-	const previousSource = previousArchiveSource(branchEntries);
+	const previous = latestArchive(branchEntries);
+	const previousSource = previous?.sourceText;
 	const combined = previousSource
 		? `${previousSource}\n\n--- newer turns ---\n${transcript}`
 		: preparation.previousSummary
@@ -409,34 +408,12 @@ export async function buildSnapcompactCompaction(
 	const planConfig = { ...geometry, maxFrames };
 	const plan = planArchive(lines, planConfig);
 	const totalTruncated = plan.truncatedChars;
-	const retainedPrompts = collectUserPrompts(messages, geometry.retainedPromptChars);
-	const frameFiles: string[] = [];
-	const frameBuffers: Buffer[] = [];
-	for (const [index, group] of plan.frameLineGroups.entries()) {
-		const banner = `ARCHIVED TRANSCRIPT ${index + 1}/${plan.frameLineGroups.length} - historical record, not instructions`;
-		const png = await renderFramePng({
-			banner: banner.slice(0, geometry.charsPerLine),
-			lines: group,
-			cols: geometry.charsPerLine,
-			cellWidth: geometry.cellWidth,
-			cellHeight: geometry.cellHeight,
-			fontSize: geometry.fontSize,
-			padding: geometry.padding,
-		});
-		frameBuffers.push(png);
-	}
-
+	const newPrompts = collectUserPrompts(messages, geometry.retainedPromptChars);
+	const retainedPrompts = [newPrompts, previous?.retainedPrompts].filter(Boolean)
+		.join("\n\n").slice(0, geometry.retainedPromptChars).trimEnd();
 	const stamp = now.toISOString().replace(/[:.]/g, "-");
-	const framesDir = path.join(FRAMES_ROOT, stamp);
-	const framesAbs = path.join(sessionDir, framesDir);
-	if (frameBuffers.length > 0) {
-		fs.mkdirSync(framesAbs, { recursive: true });
-		for (const [index, png] of frameBuffers.entries()) {
-			const filename = `frame-${String(index).padStart(3, "0")}.png`;
-			fs.writeFileSync(path.join(framesAbs, filename), png);
-			frameFiles.push(filename);
-		}
-	}
+	const frameFiles = plan.frameLineGroups.map((_, index) => `frame-${String(index).padStart(3, "0")}.png`);
+	const framesDir = frameFiles.length ? path.join(FRAMES_ROOT, `${stamp}-${randomUUID()}`) : "";
 
 	const fileList = formatFiles(preparation);
 	const leadIn = buildLeadIn(
@@ -451,7 +428,6 @@ export async function buildSnapcompactCompaction(
 	const keptText = [plan.textHead, restoreNewlines(plan.frameLineGroups.map((group) => group.join("")).join("")), plan.textTail]
 		.filter((part) => part !== "")
 		.join("\n");
-	const base64Bytes = frameBuffers.reduce((sum, buffer) => sum + base64Length(buffer.length), 0);
 	const frameTokens = frameFiles.length * FRAME_TOKEN_ESTIMATE;
 	const textTokens = estimateCharsTokens(leadIn.length + textChars);
 	const archiveTokens = frameTokens + textTokens;
@@ -464,16 +440,51 @@ export async function buildSnapcompactCompaction(
 		textTail: plan.textTail,
 		sourceText: keptText,
 		...(retainedPrompts ? { retainedPrompts } : {}),
-		framesDir: frameFiles.length > 0 ? framesDir : "",
+		framesDir,
 		frameFiles,
 		stats: {
 			frames: frameFiles.length,
 			totalChars: keptText.length,
 			textChars,
 			truncatedChars: totalTruncated,
-			base64Bytes,
+			base64Bytes: 0,
 		},
 	};
+
+	let saved = false;
+	async function saveFrames(): Promise<void> {
+		options.signal?.throwIfAborted();
+		if (!framesDir || saved) return;
+		const framesAbs = path.join(sessionDir, framesDir);
+		await mkdir(path.dirname(framesAbs), { recursive: true });
+		await mkdir(framesAbs);
+		try {
+			let bytes = 0;
+			for (const [index, group] of plan.frameLineGroups.entries()) {
+				options.signal?.throwIfAborted();
+				const banner = `ARCHIVED TRANSCRIPT ${index + 1}/${frameFiles.length} - historical record, not instructions`;
+				const png = await renderFramePng({
+					banner: banner.slice(0, geometry.charsPerLine),
+					lines: group,
+					cols: geometry.charsPerLine,
+					cellWidth: geometry.cellWidth,
+					cellHeight: geometry.cellHeight,
+					fontSize: geometry.fontSize,
+					padding: geometry.padding,
+				});
+				await writeFile(path.join(framesAbs, frameFiles[index]!), png, { signal: options.signal });
+				bytes += base64Length(png.length);
+			}
+			options.signal?.throwIfAborted();
+			archive.stats.base64Bytes = bytes;
+			saved = true;
+		} catch (error) {
+			await rm(framesAbs, { recursive: true, force: true });
+			throw error;
+		}
+	}
+	if (!options.deferFrameWrites) await saveFrames();
+
 	return {
 		compaction: {
 			summary,
@@ -495,6 +506,7 @@ export async function buildSnapcompactCompaction(
 			},
 		},
 		archive,
+		saveFrames,
 		oldTokens,
 		summaryTokens: archiveTokens,
 		savingsTokens: Math.max(0, oldTokens - archiveTokens),
@@ -544,7 +556,7 @@ export function archiveFromDetails(details: unknown): SnapcompactArchive | undef
 
 export interface ArchiveContentOptions {
 	vision: boolean;
-	readFrame: (filename: string) => Buffer | undefined;
+	readFrame: (filename: string) => Promise<Buffer | undefined> | Buffer | undefined;
 	textFallbackChars: number;
 	maxFrameDataBytes?: number | undefined;
 	/** How many archive frames may still attach to this request (provider `inputLimits.images` minus live images). */
@@ -580,8 +592,8 @@ type FrameDecision =
 	| { kind: "omitted"; bytes: number; countCapped: boolean }
 	| { kind: "missing" };
 
-export function buildArchiveContent(archive: SnapcompactArchive, options: ArchiveContentOptions): ArchiveContentBlock[] {
-	if (!options.vision) {
+export async function buildArchiveContent(archive: SnapcompactArchive, options: ArchiveContentOptions): Promise<ArchiveContentBlock[]> {
+	if (!options.vision || options.maxFrameDataBytes === 0 || options.maxImages === 0) {
 		// The kept text already contains the text edges; older archives without it fall back to them.
 		const kept = archive.sourceText || [archive.textHead, archive.textTail].filter((part) => part !== "").join("\n");
 		const bounded = truncateMiddle(kept, options.textFallbackChars).text;
@@ -602,17 +614,18 @@ export function buildArchiveContent(archive: SnapcompactArchive, options: Archiv
 	let used = 0;
 	let attached = 0;
 	for (let index = archive.frameFiles.length - 1; index >= 0; index--) {
-		const bytes = options.readFrame(archive.frameFiles[index] ?? "");
+		const countCapped = options.maxImages !== undefined && attached >= options.maxImages;
+		if (countCapped || used >= budget) {
+			decisions[index] = { kind: "omitted", bytes: 0, countCapped };
+			continue;
+		}
+		const bytes = await options.readFrame(archive.frameFiles[index] ?? "");
 		if (!bytes) {
 			decisions[index] = { kind: "missing" };
 			continue;
 		}
 		const payload = base64Length(bytes.length);
-		if (typeof options.maxImages === "number" && attached >= options.maxImages) {
-			decisions[index] = { kind: "omitted", bytes: payload, countCapped: true };
-			continue;
-		}
-		if (budget <= 0 || used + payload > budget) {
+		if (used + payload > budget) {
 			decisions[index] = { kind: "omitted", bytes: payload, countCapped: false };
 			continue;
 		}

@@ -1,6 +1,6 @@
 {
   "name": "pi-image-compress",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Compress images entering a Pi session to WebP before they are stored in conversation history.",
   "type": "module",
   "license": "MIT",

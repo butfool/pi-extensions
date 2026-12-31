@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1] - 2026-12-31
+
+- Apply Pi's image blocking setting to remote checkpoints and archive replay.
+- Keep short text-only archives intact and carry retained user requests across compactions.
+- Read archive frames asynchronously under a bounded cache and write frames after the progress check succeeds.
+- Route summaries through Pi's model registry and fall back to built-in compaction when automatic methods are exhausted.
+
 ## [0.6.0] - 2026-12-30
 
 - Supports Codex subscriptions routed through Magpie. The `magpie` provider's `codex/*` Responses models use Magpie's `/responses/compact` with the configured gateway credentials and replay the native checkpoint through the same gateway.

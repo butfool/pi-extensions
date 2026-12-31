@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.0.3] - 2026-12-31
+
+- Display argument hints without adding them to the editor buffer, preserving typed arguments and cursor position.
+- Read only the selected skill and resolve references relative to its SKILL.md file.
+- Preserve longer variable names and append unused argument text when required.
+
 ## [1.0.2] - 2026-12-02
 
 - A skill whose directory is removed after Pi listed it, as an `spm` sync does, no longer crashes the completion list and the input handler with `ENOENT`. The command stays in Pi's list until resources reload; this package now drops it instead of reading the file it points at.

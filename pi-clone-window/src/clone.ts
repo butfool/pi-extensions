@@ -2,20 +2,22 @@
 //
 // The current window stays on the parent session. The built-in /clone calls ctx.fork(), which
 // replaces the running session, so this extension never calls it. It writes the branch with
-// SessionManager.createBranchedSession() and starts `pi --session <file>` through herdr-app.
+// SessionManager.createBranchedSession() and starts `pi --session-dir <dir> --session <file>`
+// through herdr-app when the parent session uses a custom session directory.
 //
 //   /cl [name]                 new tab in the current space
 //   /cl right [name]           split the current tab to the right
 //   /cl down [name]            split the current tab downward
-//   /cl space <name>           new space
+//   /cl space <name>           new space named <name>
 //   /cl <placement> [name] -- task
 //   /clt [name]                same as /cl tab
 //   /clr [name]                same as /cl right
 //
-// A name is passed to `pi --name` and, for a new tab, to `tab.new --name`. A newer
+// A name is passed to `pi --name` and, for a new tab, to `tab.new --name` or `space.new --name`. A newer
 // title-renamer-state entry is appended so the child restores this name instead of the title it
 // copied from the parent. Herdr's agent list treats an all-digit label as an automatic tab number
 // and shows the program name instead, so a name needs a letter to appear there.
+import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 
@@ -110,7 +112,30 @@ export interface HerdrInvocation {
 	description: string;
 }
 
-/** The `herdr-app do` command that opens the child, including its tab name when one was given. */
+/** Pi's path comparison: resolve against the cwd and fold case on Windows. */
+function pathsEqual(left: string, right: string): boolean {
+	const key = (value: string): string => {
+		const resolved = resolve(value);
+		return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+	};
+	return key(left) === key(right);
+}
+
+/** The custom session directory of the running session, or undefined when it uses the default. */
+export function customSessionDir(manager: ExtensionContext["sessionManager"]): string | undefined {
+	const extended = manager as ExtensionContext["sessionManager"] &
+		Partial<Pick<SessionManager, "getCustomSessionDir" | "usesDefaultSessionDir">>;
+	if (typeof extended.getCustomSessionDir === "function") {
+		return extended.getCustomSessionDir();
+	}
+	if (typeof extended.usesDefaultSessionDir === "function") {
+		return extended.usesDefaultSessionDir() ? undefined : manager.getSessionDir();
+	}
+	const defaultDir = SessionManager.create(manager.getCwd()).getSessionDir();
+	return pathsEqual(manager.getSessionDir(), defaultDir) ? undefined : manager.getSessionDir();
+}
+
+/** The `herdr-app do` command that opens the child, including a tab or space name when one was given. */
 export function herdrInvocation(
 	here: { space: HerdrSpace; tab: HerdrTab; pane: string },
 	placement: ParsedArgs,
@@ -144,19 +169,41 @@ export function herdrInvocation(
 
 	return {
 		command: "space.new",
-		args: ["--argv", argvJson, "--focus", "false"],
+		args: [
+			...(placement.name !== undefined ? ["--name", placement.name] : []),
+			"--argv",
+			argvJson,
+			"--focus",
+			"false",
+		],
 		description: `a new space named "${placement.name ?? ""}"`,
 	};
 }
 
-/** `pi --session <file> [--name <name>] [task]`, the program the new terminal runs. */
-export function childArgv(sessionFile: string, name: string | undefined, task: string | undefined): string[] {
-	const argv = ["pi", "--session", sessionFile];
+/**
+ * `pi [--session-dir <dir>] --session <file> [--name <name>] [--] [task]`, the program the new
+ * terminal runs. The separator protects leading options. A leading space keeps Pi from treating
+ * a task starting with `@` as a file argument.
+ */
+export function childArgv(
+	sessionFile: string,
+	name: string | undefined,
+	task: string | undefined,
+	sessionDir?: string,
+): string[] {
+	const argv = ["pi"];
+	if (sessionDir !== undefined) {
+		argv.push("--session-dir", sessionDir);
+	}
+	argv.push("--session", sessionFile);
 	if (name !== undefined) {
 		argv.push("--name", name);
 	}
 	if (task !== undefined) {
-		argv.push(task);
+		if (task.startsWith("-")) {
+			argv.push("--");
+		}
+		argv.push(task.startsWith("@") ? ` ${task}` : task);
 	}
 	return argv;
 }
@@ -178,7 +225,7 @@ export function cloneSessionFile(ctx: ExtensionContext): string {
 		throw new Error("Nothing to clone yet. Send a message first.");
 	}
 
-	const fresh = SessionManager.open(sessionFile);
+	const fresh = SessionManager.open(sessionFile, customSessionDir(ctx.sessionManager), ctx.cwd);
 	if (fresh.getEntry(leafId) === undefined) {
 		throw new Error(
 			"The current turn has not been written to the session file yet. Wait for it to finish, then clone.",
@@ -240,7 +287,11 @@ async function cloneIntoWindow(
 	if (parsed.name !== undefined) {
 		recordChildTitle(sessionFile, parsed.name);
 	}
-	const invocation = herdrInvocation(here, parsed, childArgv(sessionFile, parsed.name, parsed.task));
+	const invocation = herdrInvocation(
+		here,
+		parsed,
+		childArgv(sessionFile, parsed.name, parsed.task, customSessionDir(ctx.sessionManager)),
+	);
 
 	const opened = await pi.exec("herdr-app", ["do", invocation.command, ...invocation.args]);
 	if (opened.code !== 0) {

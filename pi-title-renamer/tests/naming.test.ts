@@ -18,9 +18,8 @@ import { buildFallbackTitle, buildPrompt } from "../src/generator.ts";
 import titleRenamer from "../src/index.ts";
 import { sanitizeLiteralTitle, sanitizeTitle, toPascalCase } from "../src/sanitize.ts";
 
-// Keep loadConfig() away from the real ~/.pi/agent/title-renamer.json.
-process.env.HOME = fs.mkdtempSync(
-	path.join(os.tmpdir(), "pi-title-renamer-home-"),
+process.env.PI_CODING_AGENT_DIR = fs.mkdtempSync(
+	path.join(os.tmpdir(), "pi-title-renamer-agent-"),
 );
 delete process.env.HERDR_ENV;
 
@@ -117,6 +116,7 @@ function makeCtx(cwd: string, getBranch: () => unknown[] = () => []) {
 	return {
 		cwd,
 		hasUI: true,
+		isProjectTrusted: () => true,
 		model: undefined,
 		signal: new AbortController().signal,
 		ui: {
@@ -127,15 +127,14 @@ function makeCtx(cwd: string, getBranch: () => unknown[] = () => []) {
 				notifications.push({ message, type });
 			},
 		},
-		sessionManager: { getBranch },
+		sessionManager: { getBranch, getEntries: getBranch, getSessionName: () => undefined },
 		titles,
 		notifications,
 	};
 }
 
 /**
- * The branch an automatic rename gates on. It has to see the entries the fake pi
- * recorded, or the claim would never be visible to the next prompt.
+ * Project the recorded title entries into session history for subsequent prompts.
  */
 function stateBranch(pi: FakePi): unknown[] {
 	return pi.entries.map((entry) => ({
@@ -303,6 +302,12 @@ test("config keeps only the remaining style options and ignores legacy keys", ()
 	assert.deepEqual(legacy.config.style, { maxChars: 20 });
 	assert.equal(legacy.config.input.userTurnLimit, 5);
 	assert.deepEqual(legacy.warnings, []);
+});
+
+test("untrusted project configuration cannot choose the title provider", () => {
+	const cwd = makeProject({ model: "other/title-model" });
+	assert.equal(loadConfig(cwd).config.model, "other/title-model");
+	assert.equal(loadConfig(cwd, { projectTrusted: false }).config.model, "inherit");
 });
 
 test("config accepts an explicit userTurnLimit and rejects a non-positive one", () => {
@@ -503,9 +508,8 @@ test("the automatic rename waits for the assistant reply and defers its context 
 	await waitFor(() => appliedTitles(pi).length > 0);
 	assert.equal(ctx.titles[0], "PleaseFixTheBrokenPageNotFound");
 
-	// The claim carries no title, so the completed entry is the one with one.
 	assert.deepEqual(appliedTitles(pi), ["PleaseFixTheBrokenPageNotFound"]);
-	assert.equal(pi.entries.length, 2);
+	assert.equal(pi.entries.length, 1);
 	assert.equal(pi.entries.at(-1)?.data.autoRenamed, true);
 });
 
@@ -535,6 +539,72 @@ test("a second prompt does not generate another automatic title", async () => {
 
 	assert.equal(pi.entries.length, entriesAfterFirstPrompt);
 	assert.deepEqual(appliedTitles(pi), ["FixTheBrokenPage"]);
+});
+
+test("a title-less claim from an older release can retry, and uses Pi's registry", async () => {
+	const pi = makePi();
+	const ctx = {
+		...makeCtx(makeProject(), () => stateBranch(pi)),
+		model: { provider: "test", id: "naming" },
+		modelRegistry: {
+			streamSimple(model: { id: string }, context: { messages: unknown[] }) {
+				assert.equal(model.id, "naming");
+				assert.equal(context.messages.length, 1);
+				return { result: async () => assistantMessage("BUG: RepairSettingsPage") };
+			},
+		},
+	};
+	pi.appendEntry("title-renamer-state", {
+		autoRenamed: true, manual: false, model: "inherit", triggeredAt: new Date().toISOString(),
+	});
+	titleRenamer(pi as never);
+	await emit(pi, "before_agent_start", { prompt: "Fix the broken settings page" }, ctx);
+	await emitAssistantReply(pi, ctx, DEFERRED_REPLY);
+	await waitFor(() => appliedTitles(pi).length === 1);
+	assert.deepEqual(appliedTitles(pi), ["BUG: RepairSettingsPage"]);
+});
+
+test("manual rename aborts an automatic request before it can write a title", async () => {
+	const pi = makePi();
+	let requestSignal: AbortSignal | undefined;
+	const response = Promise.withResolvers<ReturnType<typeof assistantMessage>>();
+	const ctx = {
+		...makeCtx(makeProject(), () => stateBranch(pi)),
+		model: { provider: "test", id: "naming" },
+		modelRegistry: {
+			streamSimple(_model: unknown, _context: unknown, options: { signal: AbortSignal }) {
+				requestSignal = options.signal;
+				return { result: () => response.promise };
+			},
+		},
+	};
+	titleRenamer(pi as never);
+	await emit(pi, "before_agent_start", { prompt: "Fix the broken settings page" }, ctx);
+	await emitAssistantReply(pi, ctx, DEFERRED_REPLY);
+	assert.equal(requestSignal?.aborted, false);
+	await pi.commands.get("rename-title")!("Manual Title", ctx);
+	assert.equal(requestSignal?.aborted, true);
+	response.resolve(assistantMessage("BUG: LateAutomaticTitle"));
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(appliedTitles(pi), ["Manual Title"]);
+});
+
+test("reapply timers from an old title cannot overwrite a newer title", async () => {
+	const pi = makePi();
+	const ctx = makeCtx(makeProject());
+	titleRenamer(pi as never);
+	const rename = pi.commands.get("rename-title")!;
+	await rename("First Title", ctx);
+	await rename("Current Title", ctx);
+	ctx.titles.length = 0;
+	await new Promise(resolve => setTimeout(resolve, 70));
+	assert.ok(ctx.titles.length > 0);
+	assert.ok(ctx.titles.every(title => title === "Current Title"));
+});
+
+test("a long Chinese reply counts toward deferred naming", () => {
+	const reply = "我检查了这个项目的配置文件，发现导航栏隐藏了设置页面的入口。我已经修正了相关配置，并用自动测试确认修复成功。";
+	assert.ok((assistantReplySnapshot(assistantMessage(reply))?.words ?? 0) > 10);
 });
 
 test("the prompt carries every collected user message and no assistant text", () => {
@@ -660,7 +730,7 @@ test("an empty text_start waits for the first non-empty text delta", async () =>
 		},
 		ctx,
 	);
-	assert.equal(pi.entries.length, 1);
+	assert.equal(pi.entries.length, 0);
 
 	await emit(
 		pi,
@@ -833,22 +903,18 @@ test("/new clears the herdr tab label instead of leaving the old title", async (
 	const ctx = makeCtx(makeProject());
 	try {
 		titleRenamer(pi as never);
-		await emit(pi, "input", { type: "input", text: "/new" }, ctx);
-		await emit(pi, "session_shutdown", {}, ctx);
-		assert.deepEqual(
-			tabRenameCalls(pi, ""),
-			[
-				{ command: HERDR_BIN, args: ["tab", "rename", "w1:t9", ""] },
-				{ command: HERDR_BIN, args: ["tab", "rename", "w1:t9", ""] },
-			],
-		);
+		await pi.commands.get("rename-title")!("Owned Label", ctx);
+		await emit(pi, "session_shutdown", { reason: "new" }, ctx);
+		assert.deepEqual(tabRenameCalls(pi, ""), [
+			{ command: HERDR_BIN, args: ["tab", "rename", "w1:t9", ""] },
+		]);
 	} finally {
 		delete process.env.HERDR_ENV;
 		delete process.env.HERDR_TAB_ID;
 	}
 });
 
-test("a session that ends on its own also clears the tab label", async () => {
+test("a session that never renamed the Herdr tab leaves its label alone", async () => {
 	process.env.HERDR_ENV = "1";
 	process.env.HERDR_TAB_ID = "w1:t9";
 	const pi = makePi();
@@ -856,9 +922,7 @@ test("a session that ends on its own also clears the tab label", async () => {
 	try {
 		titleRenamer(pi as never);
 		await emit(pi, "session_shutdown", {}, ctx);
-		assert.deepEqual(tabRenameCalls(pi, ""), [
-			{ command: HERDR_BIN, args: ["tab", "rename", "w1:t9", ""] },
-		]);
+		assert.deepEqual(tabRenameCalls(pi, ""), []);
 	} finally {
 		delete process.env.HERDR_ENV;
 		delete process.env.HERDR_TAB_ID;
@@ -870,7 +934,7 @@ test("a resumed session keeps the tab label and restores its title", async () =>
 	process.env.HERDR_TAB_ID = "w1:t9";
 	const cwd = makeProject({ fallback: { useProjectName: false, prefix: "Pi" } });
 	const pi = makePi();
-	const ctx = makeCtx(cwd);
+	const ctx = makeCtx(cwd, () => stateBranch(pi));
 	try {
 		titleRenamer(pi as never);
 		const handler = pi.commands.get("rename-title");

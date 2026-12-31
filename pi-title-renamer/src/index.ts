@@ -93,15 +93,6 @@ function formatRawRenameCommand(args: string): string {
 	return trimmed ? `${RENAME_COMMAND_TEXT} ${trimmed}` : RENAME_COMMAND_TEXT;
 }
 
-/**
- * Pi reads `/new` on the raw submitted text, exactly as written, and its own
- * slash-command table spells the command with no alias. Matching that text is
- * what keeps this in step with the command pi actually dispatches.
- */
-function isNewSessionCommand(text: string): boolean {
-	return text.trim() === "/new";
-}
-
 function isDuplicateRenameCommand(
 	dedupe: RenameCommandDedupe,
 	raw: string,
@@ -116,21 +107,6 @@ function isDuplicateRenameCommand(
 		dedupe.recent.source !== source &&
 		Date.now() - dedupe.recent.completedAt <= COMMAND_DEDUPLICATION_MS
 	);
-}
-
-function scheduleTitleReapply(ctx: ExtensionContext, title: string): void {
-	for (const delayMs of TITLE_REAPPLY_DELAYS_MS) {
-		const timer = setTimeout(() => {
-			try {
-				if (ctx.hasUI) {
-					ctx.ui.setTitle(title);
-				}
-			} catch {
-				// Delayed reapply can race with session reload/replacement; ignore stale ctx errors.
-			}
-		}, delayMs);
-		(timer as { unref?: () => void }).unref?.();
-	}
 }
 
 const HERDR_TAB_RENAME_TIMEOUT_MS = 5_000;
@@ -220,39 +196,80 @@ async function clearHerdrTabLabel(pi: ExtensionAPI): Promise<void> {
 	await new Promise((resolve) => setTimeout(resolve, HERDR_CLEAR_SETTLE_MS));
 }
 
-async function applyTitle(
-	pi: ExtensionAPI,
-	ctx: ExtensionContext,
-	config: TitleRenamerConfig,
-	title: string,
-	manual: boolean,
-	warnings: string[],
-): Promise<boolean> {
-	let applied = false;
-	if (config.apply.terminalTitle && ctx.hasUI) {
-		ctx.ui.setTitle(title);
-		scheduleTitleReapply(ctx, title);
-		const herdrWarning = await renameHerdrTab(pi, title);
-		if (herdrWarning) {
-			warnings.push(herdrWarning);
-		}
-		applied = true;
+function createTitleApplication(pi: ExtensionAPI) {
+	const timers = new Set<ReturnType<typeof setTimeout>>();
+	let ownsHerdrLabel = false;
+	let herdrOperation = Promise.resolve();
+
+	function cancelReapply(): void {
+		for (const timer of timers) clearTimeout(timer);
+		timers.clear();
 	}
 
-	if (config.apply.sessionName) {
-		const currentSessionName = pi.getSessionName();
-		if (manual || config.apply.overwriteSessionName || !currentSessionName) {
-			pi.setSessionName(title);
+	function restore(ctx: ExtensionContext, title: string): void {
+		cancelReapply();
+		for (const delay of TITLE_REAPPLY_DELAYS_MS) {
+			const timer = setTimeout(() => {
+				timers.delete(timer);
+				ignoreStaleContext(() => ctx.ui.setTitle(title));
+			}, delay);
+			timers.add(timer);
+			timer.unref();
+		}
+	}
+
+	async function apply(
+		ctx: ExtensionContext,
+		config: TitleRenamerConfig,
+		title: string,
+		manual: boolean,
+		warnings: string[],
+		signal: AbortSignal,
+	): Promise<boolean> {
+		signal.throwIfAborted();
+		let applied = false;
+		if (config.apply.terminalTitle && ctx.hasUI) {
+			ctx.ui.setTitle(title);
+			restore(ctx, title);
 			applied = true;
-		} else {
-			warnings.push(
-				"Session name already exists; set apply.overwriteSessionName to true to overwrite during auto rename.",
-			);
+
+			if (process.env.HERDR_ENV === "1" && process.env.HERDR_TAB_ID) {
+				herdrOperation = herdrOperation.then(async () => {
+					if (signal.aborted) return;
+					const warning = await renameHerdrTab(pi, title);
+					if (warning) warnings.push(warning);
+					else ownsHerdrLabel = true;
+				});
+				await herdrOperation;
+				signal.throwIfAborted();
+			}
 		}
+
+		if (config.apply.sessionName) {
+			const currentSessionName = pi.getSessionName();
+			if (manual || config.apply.overwriteSessionName || !currentSessionName) {
+				pi.setSessionName(title);
+				applied = true;
+			} else {
+				warnings.push(
+					"Session name already exists; set apply.overwriteSessionName to true to overwrite during auto rename.",
+				);
+			}
+		}
+		return applied;
 	}
 
-	return applied;
+	async function clearOwnedLabel(): Promise<void> {
+		await herdrOperation;
+		if (!ownsHerdrLabel) return;
+		ownsHerdrLabel = false;
+		await clearHerdrTabLabel(pi);
+	}
+
+	return { apply, cancelReapply, clearOwnedLabel, restore };
 }
+
+type ApplyTitle = ReturnType<typeof createTitleApplication>["apply"];
 
 type SanitizeMode = "pascal" | "literal";
 
@@ -303,58 +320,32 @@ async function generateTitleWithRetry(
 	ctx: ExtensionContext,
 	config: TitleRenamerConfig,
 	namingContext: NamingContext,
-): Promise<{
-	text?: string | undefined;
-	resolvedModel?: string | undefined;
-	error?: string | undefined;
-}> {
-	let resolvedModel: string | undefined;
+	signal: AbortSignal,
+): Promise<{ text?: string; resolvedModel?: string; error?: string }> {
 	let lastError: string | undefined;
-
 	for (let attempt = 1; attempt <= TITLE_GENERATION_ATTEMPTS; attempt++) {
+		signal.throwIfAborted();
 		try {
-			const generated = await generateTitle(ctx, config, namingContext);
-			resolvedModel = generated.resolvedModel;
-			if (generated.text.trim()) {
-				return { text: generated.text, resolvedModel };
-			}
-			lastError = "Title-renamer model returned an empty response.";
+			return await generateTitle(ctx, config, namingContext, signal);
 		} catch (error) {
+			signal.throwIfAborted();
 			lastError = error instanceof Error ? error.message : String(error);
-		}
-
-		if (lastError && NON_RETRYABLE_GENERATION_ERROR.test(lastError)) {
-			break;
+			if (NON_RETRYABLE_GENERATION_ERROR.test(lastError)) break;
 		}
 	}
-
-	return { resolvedModel, error: lastError };
+	return lastError === undefined ? {} : { error: lastError };
 }
 
 async function renameFromModel(
-	pi: ExtensionAPI,
+	applyTitle: ApplyTitle,
 	ctx: ExtensionContext,
 	config: TitleRenamerConfig,
-	manual: boolean,
-	namingContextOptions?: NamingContextOptions,
-	currentPrompt?: string,
+	signal: AbortSignal,
 ): Promise<RenameResult> {
 	const warnings: string[] = [];
-	let resolvedModel: string | undefined;
-	let title: string | undefined;
-	const namingContext = collectNamingContext(
-		ctx,
-		config,
-		namingContextOptions,
-		currentPrompt,
-	);
-
-	const generated = await generateTitleWithRetry(ctx, config, namingContext);
-	resolvedModel = generated.resolvedModel;
-	if (generated.text) {
-		title = sanitizeCandidate(generated.text, config, warnings);
-	}
-
+	const namingContext = collectNamingContext(ctx, config);
+	const generated = await generateTitleWithRetry(ctx, config, namingContext, signal);
+	let title = sanitizeCandidate(generated.text, config, warnings);
 	if (!title) {
 		warnings.push(
 			generated.error
@@ -364,26 +355,21 @@ async function renameFromModel(
 		title = fallbackTitle(config, ctx, warnings, namingContext);
 	}
 
-	const applied = title
-		? await applyTitle(pi, ctx, config, title, manual, warnings)
-		: false;
-	return { title, warnings, resolvedModel, applied };
+	const applied = title ? await applyTitle(ctx, config, title, true, warnings, signal) : false;
+	return { title, warnings, resolvedModel: generated.resolvedModel, applied };
 }
 
 async function renameFromText(
-	pi: ExtensionAPI,
+	applyTitle: ApplyTitle,
 	ctx: ExtensionContext,
 	config: TitleRenamerConfig,
 	text: string,
+	signal: AbortSignal,
 ): Promise<RenameResult> {
 	const warnings: string[] = [];
-	// Manual titles are user-owned: keep the text as written instead of
-	// forcing it into the generated UpperCamelCase shape.
 	const title = sanitizeCandidate(text, config, warnings, "literal");
-	if (!title) {
-		return { warnings, applied: false };
-	}
-	const applied = await applyTitle(pi, ctx, config, title, true, warnings);
+	if (!title) return { warnings, applied: false };
+	const applied = await applyTitle(ctx, config, title, true, warnings, signal);
 	return { title, warnings, applied };
 }
 
@@ -397,8 +383,8 @@ function recordResult(
 	appendTitleRenamerState(
 		pi,
 		makeTitleRenamerState({
-			autoRenamed,
-			title: result.title,
+			autoRenamed: result.applied && autoRenamed,
+			title: result.applied ? result.title : undefined,
 			model: config.model,
 			resolvedModel: result.resolvedModel,
 			manual,
@@ -406,8 +392,6 @@ function recordResult(
 		}),
 	);
 }
-
-type SessionBranch = Parameters<typeof blocksAutoRename>[0];
 
 interface AutoRenameGate {
 	config: TitleRenamerConfig;
@@ -418,10 +402,9 @@ interface AutoTitleState {
 	config: TitleRenamerConfig;
 	warnings: string[];
 	prompt: string;
-	hasImages: boolean;
+	controller: AbortController;
 	lowSignal: boolean;
 	attachmentOnly: boolean;
-	claimed: boolean;
 	inFlight: boolean;
 	initialAttempted: boolean;
 	contextAttempted: boolean;
@@ -441,42 +424,15 @@ interface AutoModelAttempt {
 }
 
 function autoRenameGate(ctx: ExtensionContext): AutoRenameGate | undefined {
-	const loaded = loadConfig(ctx.cwd);
-	const config = loaded.config;
-	if (!config.enabled || !config.auto) {
-		return undefined;
-	}
-	if (blocksAutoRename(ctx.sessionManager.getBranch() as SessionBranch)) {
-		return undefined;
-	}
-	return { config, warnings: loaded.warnings };
+	const { config, warnings } = loadConfig(ctx.cwd, { projectTrusted: ctx.isProjectTrusted() });
+	const terminal = config.apply.terminalTitle && ctx.hasUI;
+	const session = config.apply.sessionName &&
+		(config.apply.overwriteSessionName || !ctx.sessionManager.getSessionName());
+	if (!config.enabled || !config.auto || (!terminal && !session)) return;
+	if (blocksAutoRename(ctx.sessionManager.getEntries())) return;
+	return { config, warnings };
 }
 
-/**
- * Recording the claim before generation starts is what keeps one automatic
- * rename per session while generation runs concurrently with the turn. A second
- * prompt arriving mid-generation already sees the recorded state, a `/reload` in
- * that window cannot lose it, and the entry stays in the session that owns it.
- * The entry carries no title, so `getLatestTitleToReapply` skips it and only the
- * completed result is restored at `session_start`.
- */
-function claimAutoRename(pi: ExtensionAPI, config: TitleRenamerConfig): void {
-	appendTitleRenamerState(
-		pi,
-		makeTitleRenamerState({
-			autoRenamed: true,
-			model: config.model,
-			manual: false,
-			warnings: [],
-		}),
-	);
-}
-
-/**
- * A rename runs detached from the agent run that started it, so it can outlive a
- * session replacement. Every write it makes goes through here: a stale
- * extension ctx throws on any property access.
- */
 function ignoreStaleContext(action: () => void): void {
 	try {
 		action();
@@ -504,7 +460,7 @@ async function tryAutoModel(
 	namingContext: NamingContext,
 ): Promise<AutoModelAttempt> {
 	const warnings: string[] = [];
-	const generated = await generateTitleWithRetry(ctx, state.config, namingContext);
+	const generated = await generateTitleWithRetry(ctx, state.config, namingContext, state.controller.signal);
 	const title = generated.text
 		? sanitizeCandidate(generated.text, state.config, warnings)
 		: undefined;
@@ -516,70 +472,34 @@ async function tryAutoModel(
 	};
 }
 
-async function applyAutoResult(
+async function commitAutoTitle(
 	pi: ExtensionAPI,
+	applyTitle: ApplyTitle,
 	ctx: ExtensionContext,
 	state: AutoTitleState,
 	result: AutoModelAttempt,
-): Promise<boolean> {
-	if (!result.title) {
-		return false;
-	}
-	const warnings = [...state.warnings, ...result.warnings];
-	const applied = await applyTitle(
-		pi,
-		ctx,
-		state.config,
-		result.title,
-		false,
-		warnings,
-	);
-	notifyWarnings(ctx, warnings);
-	recordResult(
-		pi,
-		state.config,
-		{
-			title: result.title,
-			warnings,
-			resolvedModel: result.resolvedModel,
-			applied,
-		},
-		false,
-		true,
-	);
-	return true;
-}
-
-async function applyAutoFallback(
-	pi: ExtensionAPI,
-	ctx: ExtensionContext,
-	state: AutoTitleState,
-	namingContext: NamingContext,
-	failureWarnings: string[],
-	resolvedModel?: string,
 ): Promise<void> {
-	const warnings = [...state.warnings, ...failureWarnings];
-	const title = fallbackTitle(state.config, ctx, warnings, namingContext);
-	const applied = title
-		? await applyTitle(pi, ctx, state.config, title, false, warnings)
+	const signal = state.controller.signal;
+	signal.throwIfAborted();
+	const warnings = [...state.warnings, ...result.warnings];
+	const applied = result.title
+		? await applyTitle(ctx, state.config, result.title, false, warnings, signal)
 		: false;
+	signal.throwIfAborted();
 	notifyWarnings(ctx, warnings);
-	recordResult(
-		pi,
-		state.config,
-		{ title, warnings, resolvedModel, applied },
-		false,
-		true,
-	);
+	recordResult(pi, state.config, { ...result, warnings, applied }, false, true);
 }
 
 async function handleCommand(
 	pi: ExtensionAPI,
 	args: string,
 	ctx: RenameCommandContext,
+	applyTitle: ApplyTitle,
+	signal: AbortSignal,
 ): Promise<void> {
 	await ctx.waitForIdle?.();
-	const loaded = loadConfig(ctx.cwd);
+	signal.throwIfAborted();
+	const loaded = loadConfig(ctx.cwd, { projectTrusted: ctx.isProjectTrusted() });
 	const config = loaded.config;
 	const trimmed = args.trim();
 
@@ -609,14 +529,15 @@ async function handleCommand(
 		);
 		notifyInfo(
 			ctx,
-			"Title renamer auto state reset. The next eligible agent_end can rename again.",
+			"Title renamer auto state reset. The next eligible turn can rename again.",
 		);
 		return;
 	}
 
 	const result = trimmed
-		? await renameFromText(pi, ctx, config, trimmed)
-		: await renameFromModel(pi, ctx, config, true);
+		? await renameFromText(applyTitle, ctx, config, trimmed, signal)
+		: await renameFromModel(applyTitle, ctx, config, signal);
+	signal.throwIfAborted();
 	const warnings = [...loaded.warnings, ...result.warnings];
 	notifyWarnings(ctx, warnings);
 	recordResult(pi, config, { ...result, warnings }, true, false);
@@ -627,196 +548,99 @@ async function handleCommand(
 	}
 }
 
-async function runRenameCommand(
-	pi: ExtensionAPI,
-	args: string,
-	ctx: RenameCommandContext,
-	dedupe: RenameCommandDedupe,
-	source: RenameCommandSource,
-): Promise<void> {
-	const raw = formatRawRenameCommand(args);
-	if (isDuplicateRenameCommand(dedupe, raw, source)) {
-		return;
-	}
-
-	dedupe.active.add(raw);
-	try {
-		await handleCommand(pi, args, ctx);
-	} finally {
-		dedupe.active.delete(raw);
-		dedupe.recent = { raw, source, completedAt: Date.now() };
-	}
-}
-
-type ReapplyTimer = ReturnType<typeof setTimeout> & { unref?: () => void };
-
-function clearReapplyTimer(timer: ReapplyTimer | undefined): void {
-	if (timer) {
-		clearTimeout(timer);
-	}
-}
-
-function reapplyPersistedTitle(ctx: ExtensionContext): void {
-	try {
-		const config = loadConfig(ctx.cwd).config;
-		if (!config.apply.terminalTitle || !ctx.hasUI) {
-			return;
-		}
-		const title = getLatestTitleToReapply(
-			ctx.sessionManager.getBranch() as Parameters<
-				typeof getLatestTitleToReapply
-			>[0],
-		);
-		if (title) {
-			scheduleTitleReapply(ctx, title);
-		}
-	} catch {
-		// Reapply can race with reload/session replacement; stale contexts are ignored.
-	}
-}
-
 export default function titleRenamer(pi: ExtensionAPI): void {
+	const title = createTitleApplication(pi);
 	const commandDedupe: RenameCommandDedupe = { active: new Set() };
-	let pendingReapply: ReapplyTimer | undefined;
-
+	let pendingReapply: ReturnType<typeof setTimeout> | undefined;
+	let manual: AbortController | undefined;
 	let autoState: AutoTitleState | undefined;
 
-	const clearAutoState = (state: AutoTitleState): void => {
-		if (autoState === state) {
-			autoState = undefined;
-		}
-	};
+	function cancelAuto(): void {
+		autoState?.controller.abort();
+		autoState = undefined;
+	}
 
-	const reportAutoError = (ctx: ExtensionContext, error: unknown): void => {
-		const message = error instanceof Error ? error.message : String(error);
-		ignoreStaleContext(() =>
-			notifyWarnings(ctx, [
-				`Title renamer skipped after an internal error: ${message}`,
-			]),
-		);
-	};
+	function cancelReapply(): void {
+		clearTimeout(pendingReapply);
+		pendingReapply = undefined;
+		title.cancelReapply();
+	}
 
-	const startContextAttempt = (ctx: ExtensionContext): void => {
-		const state = autoState;
-		if (!state || state.inFlight || state.contextAttempted) {
-			return;
-		}
-		if (!state.claimed) {
-			state.claimed = true;
-			claimAutoRename(pi, state.config);
-		}
+	function startAttempt(ctx: ExtensionContext, state: AutoTitleState, contextual: boolean): void {
 		state.inFlight = true;
-		state.contextAttempted = true;
-		state.deferred = true;
+		if (contextual) state.contextAttempted = true;
+		else state.initialAttempted = true;
+
 		void (async () => {
 			const namingContext = collectNamingContext(
-				ctx,
-				state.config,
-				RESET_AWARE_NAMING_CONTEXT,
-				state.prompt,
-				state.lastAssistant,
+				ctx, state.config, RESET_AWARE_NAMING_CONTEXT, state.prompt, state.lastAssistant,
 			);
 			const result = await tryAutoModel(ctx, state, namingContext);
-			if (await applyAutoResult(pi, ctx, state, result)) {
-				state.inFlight = false;
-				clearAutoState(state);
+			if (state.controller.signal.aborted) return;
+			if (result.title || contextual) {
+				const warnings = result.title ? result.warnings : [
+					...(state.lastFailure ? autoFailureWarnings(state.lastFailure) : []),
+					...autoFailureWarnings(result),
+				];
+				const resolvedTitle = result.title ?? fallbackTitle(state.config, ctx, warnings, namingContext);
+				await commitAutoTitle(pi, title.apply, ctx, state, { ...result, title: resolvedTitle, warnings });
+				if (autoState === state) autoState = undefined;
 				return;
 			}
-			const failureWarnings = [
-				...(state.lastFailure
-					? autoFailureWarnings(state.lastFailure)
-					: []),
-				...autoFailureWarnings({
-					error: result.error,
-					warnings: result.warnings,
-				}),
-			];
-			await applyAutoFallback(
-				pi,
-				ctx,
-				state,
-				namingContext,
-				failureWarnings,
-				result.resolvedModel,
-			);
-			state.inFlight = false;
-			clearAutoState(state);
-		})().catch((error) => {
-			state.inFlight = false;
-			reportAutoError(ctx, error);
-			clearAutoState(state);
-		});
-	};
 
-	const startInitialAttempt = (ctx: ExtensionContext): void => {
-		const state = autoState;
-		if (
-			!state ||
-			state.inFlight ||
-			state.initialAttempted ||
-			state.lowSignal ||
-			state.attachmentOnly
-		) {
-			return;
-		}
-		if (!state.claimed) {
-			state.claimed = true;
-			claimAutoRename(pi, state.config);
-		}
-		state.inFlight = true;
-		state.initialAttempted = true;
-		void (async () => {
-			const namingContext = collectNamingContext(
-				ctx,
-				state.config,
-				RESET_AWARE_NAMING_CONTEXT,
-				state.prompt,
-				state.lastAssistant,
-			);
-			const result = await tryAutoModel(ctx, state, namingContext);
-			if (await applyAutoResult(pi, ctx, state, result)) {
-				state.inFlight = false;
-				clearAutoState(state);
-				return;
-			}
-			state.lastFailure = {
-				error: result.error,
-				warnings: result.warnings,
-			};
+			state.lastFailure = result;
 			state.deferred = true;
 			state.inFlight = false;
-			if (
-				state.replyWords >= DEFERRED_TITLE_MIN_WORDS &&
-				!state.contextAttempted
-			) {
-				startContextAttempt(ctx);
-			}
-		})().catch((error) => {
-			state.inFlight = false;
-			reportAutoError(ctx, error);
-			clearAutoState(state);
+			if (state.replyWords >= DEFERRED_TITLE_MIN_WORDS) startAttempt(ctx, state, true);
+		})().catch((error: unknown) => {
+			if (autoState !== state) return;
+			autoState = undefined;
+			const message = error instanceof Error ? error.message : String(error);
+			ignoreStaleContext(() => notifyWarnings(ctx, [`Title renamer: ${message}`]));
 		});
-	};
+	}
 
-	const schedulePersistedTitleReapply = (ctx: ExtensionContext): void => {
-		clearReapplyTimer(pendingReapply);
-		pendingReapply = setTimeout(() => {
+	async function runCommand(args: string, ctx: RenameCommandContext, source: RenameCommandSource): Promise<void> {
+		const raw = formatRawRenameCommand(args);
+		if (isDuplicateRenameCommand(commandDedupe, raw, source)) return;
+		const controller = new AbortController();
+		const modifiesTitle = args.trim() !== "--show-config";
+		if (modifiesTitle) {
+			cancelAuto();
+			manual?.abort();
+			manual = controller;
+			clearTimeout(pendingReapply);
 			pendingReapply = undefined;
-			reapplyPersistedTitle(ctx);
-		}, TITLE_REAPPLY_DEBOUNCE_MS) as ReapplyTimer;
-		pendingReapply.unref?.();
-	};
+		}
+
+		commandDedupe.active.add(raw);
+		try {
+			await handleCommand(pi, args, ctx, title.apply, controller.signal);
+		} catch (error) {
+			if (!controller.signal.aborted) {
+				const message = error instanceof Error ? error.message : String(error);
+				ignoreStaleContext(() => notifyWarnings(ctx, [`Title renamer: ${message}`]));
+			}
+		} finally {
+			if (manual === controller) manual = undefined;
+			commandDedupe.active.delete(raw);
+			commandDedupe.recent = { raw, source, completedAt: Date.now() };
+		}
+	}
 
 	pi.on("session_start", (event: SessionStartEvent, ctx: ExtensionContext) => {
-		autoState = undefined;
-		// A brand-new session is empty, so there is nothing to restore. Every other
-		// reason restored a session that carries its own persisted title.
-		if (event.reason !== "new") {
-			schedulePersistedTitleReapply(ctx);
-			return;
-		}
-		clearReapplyTimer(pendingReapply);
-		pendingReapply = undefined;
+		cancelAuto();
+		cancelReapply();
+		if (event.reason === "new") return;
+		pendingReapply = setTimeout(() => {
+			pendingReapply = undefined;
+			ignoreStaleContext(() => {
+				if (!ctx.hasUI || !loadConfig(ctx.cwd, { projectTrusted: ctx.isProjectTrusted() }).config.apply.terminalTitle) return;
+				const previousTitle = getLatestTitleToReapply(ctx.sessionManager.getEntries());
+				if (previousTitle) title.restore(ctx, previousTitle);
+			});
+		}, TITLE_REAPPLY_DEBOUNCE_MS);
+		pendingReapply.unref();
 	});
 
 	// OMP starts naming when the assistant begins replying, so the title model
@@ -824,14 +648,14 @@ export default function titleRenamer(pi: ExtensionAPI): void {
 	// reply instead of the prompt alone. Low-signal and attachment-only prompts
 	// skip the first pass and wait for enough assistant words before retrying.
 	pi.on("before_agent_start", (event, ctx) => {
-		const hasImages = Array.isArray(event.images) && event.images.length > 0;
+		if (!("prompt" in event) || manual) return;
+		const hasImages = Boolean(event.images?.length);
 		const existing = autoState;
 		if (existing) {
 			if (existing.inFlight) {
 				return;
 			}
 			existing.prompt = event.prompt;
-			existing.hasImages = hasImages;
 			existing.lowSignal = isLowSignalTitleInput(event.prompt);
 			existing.attachmentOnly = isAttachmentOnlyTitleInput(
 				event.prompt,
@@ -855,10 +679,9 @@ export default function titleRenamer(pi: ExtensionAPI): void {
 			config: gate.config,
 			warnings: gate.warnings,
 			prompt: event.prompt,
-			hasImages,
+			controller: new AbortController(),
 			lowSignal: isLowSignalTitleInput(event.prompt),
 			attachmentOnly: isAttachmentOnlyTitleInput(event.prompt, hasImages),
-			claimed: false,
 			inFlight: false,
 			initialAttempted: false,
 			contextAttempted: false,
@@ -894,7 +717,7 @@ export default function titleRenamer(pi: ExtensionAPI): void {
 			return;
 		}
 		state.lastAssistant = snapshot;
-		startInitialAttempt(ctx);
+		startAttempt(ctx, state, false);
 	});
 
 	pi.on("message_end", (event, ctx) => {
@@ -914,12 +737,12 @@ export default function titleRenamer(pi: ExtensionAPI): void {
 				!state.contextAttempted &&
 				state.replyWords >= DEFERRED_TITLE_MIN_WORDS
 			) {
-				startContextAttempt(ctx);
+				startAttempt(ctx, state, true);
 			}
 			return;
 		}
 		if (!state.initialAttempted && !state.inFlight) {
-			startInitialAttempt(ctx);
+			startAttempt(ctx, state, false);
 			return;
 		}
 		if (
@@ -928,62 +751,31 @@ export default function titleRenamer(pi: ExtensionAPI): void {
 			!state.contextAttempted &&
 			state.replyWords >= DEFERRED_TITLE_MIN_WORDS
 		) {
-			startContextAttempt(ctx);
+			startAttempt(ctx, state, true);
 		}
 	});
 
+	pi.on("session_tree", () => {
+		cancelAuto();
+		manual?.abort();
+	});
+
 	pi.on("session_shutdown", async () => {
-		clearReapplyTimer(pendingReapply);
-		autoState = undefined;
-		pendingReapply = undefined;
-		// The tab label was already cleared by the `input` hook that dispatched
-		// `/new`; this is the backstop for every other way a session ends, `/quit`
-		// and Ctrl+D included, where nothing else would touch the label.
-		await clearHerdrTabLabel(pi);
+		cancelAuto();
+		manual?.abort();
+		cancelReapply();
+		await title.clearOwnedLabel();
 	});
 
 	pi.on("input", async (event, ctx) => {
 		const parsed = parseRawRenameCommand(event.text);
-		if (!parsed) {
-			// A new session starts empty, and the tab label still names the work the
-			// previous session was doing. Clearing it here covers the two ways in:
-			// `/new` written into the editor, and the new-session keybinding, which
-			// dispatches the command without ever becoming editor text. Awaiting the
-			// clear keeps it ahead of the session replacement that would otherwise
-			// race it, and it is a no-op outside a herdr pane.
-			if (isNewSessionCommand(event.text)) {
-				await clearHerdrTabLabel(pi);
-			}
-			return { action: "continue" };
-		}
-
-		autoState = undefined;
-		try {
-			await runRenameCommand(pi, parsed.args, ctx, commandDedupe, "input");
-		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			if (ctx.hasUI) {
-				ctx.ui.notify(
-					`Title renamer input fallback failed: ${message}`,
-					"warning",
-				);
-			}
-		}
+		if (!parsed) return { action: "continue" };
+		await runCommand(parsed.args, ctx, "input");
 		return { action: "handled" };
 	});
 
 	pi.registerCommand(RENAME_COMMAND_NAME, {
 		description: "Generate, set, inspect, or reset the Pi terminal title",
-		handler: async (args, ctx) => {
-			autoState = undefined;
-			try {
-				await runRenameCommand(pi, args, ctx, commandDedupe, "command");
-			} catch (error) {
-				const message = error instanceof Error ? error.message : String(error);
-				if (ctx.hasUI) {
-					ctx.ui.notify(`Title renamer command failed: ${message}`, "warning");
-				}
-			}
-		},
+		handler: (args, ctx) => runCommand(args, ctx, "command"),
 	});
 }

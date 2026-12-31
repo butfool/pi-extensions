@@ -1,33 +1,36 @@
 // Draw mermaid fences in assistant replies as terminal images rendered by the
 // local mermaid-cli (`mmdc`) instead of Pi's own Unicode diagrams.
 //
-// Pi exposes no assistant-text renderer and no way to redraw one finished
-// message, so the extension registers a Markdown transformer: a closed fence
-// whose PNG is already cached is replaced by the terminal's inline image
-// sequence. While a reply streams the fence is left as written and mmdc runs in
-// the background; if the image is still missing when the stream ends, that
-// final render waits for it. The session, exports and model context keep the
-// mermaid source. A diagram taller than most of the screen is scaled down to
-// fit that height, and every drawn diagram carries a link under it to the
-// cached PNG, which the terminal opens in the system image viewer.
+// Pi exposes no assistant-text renderer, so the extension registers a Markdown
+// transformer: a closed fence whose PNG is already cached is replaced by the
+// terminal's inline image sequence. A missing image is rendered in the
+// background; the transformer never waits on mmdc. When that render finishes,
+// the transcript is invalidated so the fence becomes the image. The session,
+// exports and model context keep the mermaid source. A diagram taller than most
+// of the screen is scaled down to fit that height, and every drawn diagram
+// carries a link under it to the cached PNG, which the terminal opens in the
+// system image viewer.
 import { existsSync } from "node:fs";
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { TUI } from "@earendil-works/pi-tui";
 
-import { cacheKey, imagePath, renderMermaid, renderMermaidSync } from "./convert.ts";
+import { cacheKey, imagePath, renderMermaid } from "./convert.ts";
 import { rewriteMermaidFences } from "./fences.ts";
 import { imageLines } from "./image.ts";
 
 /** Conversions that run at once; each mmdc spawns its own browser. */
 const MAX_CONCURRENT = 2;
+const MAX_QUEUED = 64;
 
 export default function piMermaidImage(pi: ExtensionAPI): void {
 	let ctx: ExtensionContext | undefined;
-	/** Running conversions by cache key. */
+	let tui: TUI | undefined;
 	const inflight = new Set<string>();
-	/** Keys whose conversion failed in this session; kept so re-renders do not respawn mmdc in a loop. */
-	const failed = new Set<string>();
+	// Repainting a transcript larger than the cache must not reconvert its evicted images.
+	const attempted = new Set<string>();
 	let active = 0;
+	let lifetime = new AbortController();
 	const queue: (() => void)[] = [];
 
 	const run = (task: () => Promise<void>): void => {
@@ -42,22 +45,29 @@ export default function piMermaidImage(pi: ExtensionAPI): void {
 		else queue.push(start);
 	};
 
-	const reportFailure = (key: string, error: unknown): void => {
+	const redraw = (): void => {
+		tui?.invalidate();
+		tui?.requestRender();
+	};
+
+	const reportFailure = (error: unknown): void => {
 		const message = error instanceof Error ? error.message : String(error);
-		failed.add(key);
 		ctx?.ui.notify(`mermaid image: ${message}`, "warning");
 	};
 
 	const schedule = (key: string, source: string): void => {
-		if (inflight.has(key)) return;
+		if (inflight.has(key) || attempted.has(key) || queue.length >= MAX_QUEUED) return;
+		const generation = lifetime;
+		attempted.add(key);
 		inflight.add(key);
 		run(async () => {
 			try {
-				await renderMermaid(source, key);
+				await renderMermaid(source, key, generation.signal);
+				if (!generation.signal.aborted) redraw();
 			} catch (error) {
-				reportFailure(key, error);
+				if (!generation.signal.aborted) reportFailure(error);
 			} finally {
-				inflight.delete(key);
+				if (generation === lifetime) inflight.delete(key);
 			}
 		});
 	};
@@ -70,26 +80,33 @@ export default function piMermaidImage(pi: ExtensionAPI): void {
 			const key = cacheKey(source);
 			const file = imagePath(key);
 			if (!existsSync(file)) {
-				if (failed.has(key)) return undefined;
-				if (context.isStreaming) {
-					schedule(key, source);
-					return undefined;
-				}
-				try {
-					renderMermaidSync(source, key);
-				} catch (error) {
-					reportFailure(key, error);
-					return undefined;
-				}
+				schedule(key, source);
+				return undefined;
 			}
 			return imageLines(file, context.availableWidth).join("\n");
 		});
 		return rewritten ?? markdown;
 	});
 
+	const captureTui = (session: ExtensionContext): void => {
+		const setWidget = session.ui?.setWidget;
+		if (typeof setWidget !== "function") return;
+		try {
+			// The widget factory is the public way to reach the TUI. It is removed
+			// immediately; the reference is only used to redraw after a render.
+			setWidget.call(session.ui, "pi-mermaid-image", (ui) => {
+				tui = ui;
+				return { render: () => [], invalidate() {} };
+			});
+			setWidget.call(session.ui, "pi-mermaid-image", undefined);
+		} catch {
+			tui = undefined;
+		}
+	};
+
 	const attach = (_event: unknown, session: ExtensionContext): void => {
 		ctx = session;
-		failed.clear();
+		captureTui(session);
 		const mode = pi.getSettings().markdown?.mermaid ?? "streaming";
 		if (mode !== "off") {
 			session.ui.notify(
@@ -102,5 +119,11 @@ export default function piMermaidImage(pi: ExtensionAPI): void {
 	pi.on("session_start", attach);
 	pi.on("session_shutdown", () => {
 		ctx = undefined;
+		tui = undefined;
+		lifetime.abort();
+		lifetime = new AbortController();
+		queue.length = 0;
+		inflight.clear();
+		attempted.clear();
 	});
 }

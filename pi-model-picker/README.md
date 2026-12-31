@@ -59,12 +59,15 @@ Open the picker with `/model-ui` or `Ctrl+Shift+M`. The provider pane groups the
 |---|---|
 | `↑` `↓` | Move within the focused pane |
 | `←` `→` or `Tab` | Switch between the provider and model panes |
+| `i` | Focus the inspector. Use `↑` or `↓` to scroll and `Tab` to return to model navigation |
 | `Enter` | Apply the highlighted model to the current session |
 | `Esc` or `Ctrl+C` | Close the picker |
 | `Ctrl+S` | Save the highlighted model as the global default |
 | `Ctrl+Shift+S` | Save the highlighted model as the project default |
 
 Applying a model runs the same path as `/model`, so the configured per-model thinking level takes effect immediately.
+
+When a provider or model list is taller than the terminal, the pane scrolls so the highlighted row stays visible. A narrow or short terminal uses one pane at a time. Saving a default updates only `defaultProvider` and `defaultModel` in Pi's settings file and uses the same file lock as Pi, so another Pi session can keep unrelated settings written at the same time.
 
 Markers in the model list:
 
@@ -109,7 +112,7 @@ npm run typecheck      # TypeScript strict check
 npm test               # drives the real TUI through a pty (requires uv)
 ```
 
-`npm test` starts Pi inside a temporary agent directory, declares this package as a local package, opens `/model-ui`, and asserts what the renderer writes for configured, missing, and clamped thinking levels. It needs `pi` on `PATH` and a Unix pty (macOS or Linux).
+`npm test` starts Pi inside a temporary agent directory, declares this package as a local package, opens `/model-ui`, and asserts what the renderer writes for configured, missing, and clamped thinking levels. Each case uses its own agent directory. The suite also checks that a long model list scrolls the highlighted model into view. It needs `pi` on `PATH` and a Unix pty (macOS or Linux).
 
 ## Releasing
 

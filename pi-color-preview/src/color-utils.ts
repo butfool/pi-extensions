@@ -357,8 +357,31 @@ export function getContrastRatio(lum1: number, lum2: number): number {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
+const WHITE: RGB = { r: 255, g: 255, b: 255 };
+
+/**
+ * Composites `foreground` over an opaque `background`.
+ * A missing alpha is treated as fully opaque.
+ */
+export function compositeOver(foreground: RGB, background: RGB): RGB {
+  const alpha = foreground.a ?? 1;
+  if (alpha >= 1) return { r: foreground.r, g: foreground.g, b: foreground.b };
+  const mix = (fg: number, bg: number) => Math.round(fg * alpha + bg * (1 - alpha));
+  return {
+    r: mix(foreground.r, background.r),
+    g: mix(foreground.g, background.g),
+    b: mix(foreground.b, background.b),
+  };
+}
+
+/** The opaque color a translucent literal shows against white. */
+export function visibleRgb(color: RGB, over: RGB = WHITE): RGB {
+  return compositeOver(color, over);
+}
+
 /**
  * Parses any color string (Hex, RGB, RGBA, HSL, HSLA, or CSS Name).
+ * Translucent colors are rated after compositing over white.
  */
 export function parseColor(rawInput: string, label?: string): ColorInfo | null {
   const str = rawInput.trim();
@@ -385,7 +408,7 @@ export function parseColor(rawInput: string, label?: string): ColorInfo | null {
       r = parseInt(hex[0]! + hex[0]!, 16);
       g = parseInt(hex[1]! + hex[1]!, 16);
       b = parseInt(hex[2]! + hex[2]!, 16);
-      a = Math.round((parseInt(hex[3]! + hex[3]!, 16) / 255) * 100) / 100;
+      a = parseInt(hex[3]! + hex[3]!, 16) / 255;
     } else if (hex.length === 6) {
       r = parseInt(hex.slice(0, 2), 16);
       g = parseInt(hex.slice(2, 4), 16);
@@ -394,7 +417,7 @@ export function parseColor(rawInput: string, label?: string): ColorInfo | null {
       r = parseInt(hex.slice(0, 2), 16);
       g = parseInt(hex.slice(2, 4), 16);
       b = parseInt(hex.slice(4, 6), 16);
-      a = Math.round((parseInt(hex.slice(6, 8), 16) / 255) * 100) / 100;
+      a = parseInt(hex.slice(6, 8), 16) / 255;
     } else {
       return null;
     }
@@ -406,7 +429,11 @@ export function parseColor(rawInput: string, label?: string): ColorInfo | null {
     r = Math.min(255, Math.max(0, parseInt(parts[1]!, 10)));
     g = Math.min(255, Math.max(0, parseInt(parts[2]!, 10)));
     b = Math.min(255, Math.max(0, parseInt(parts[3]!, 10)));
-    if (parts[4] !== undefined) a = parseFloat(parts[4]);
+    if (parts[4] !== undefined) {
+      const alpha = parseFloat(parts[4]);
+      if (!Number.isFinite(alpha)) return null;
+      a = Math.min(1, Math.max(0, alpha));
+    }
   }
   // 4. Check HSL / HSLA: hsl(14, 100%, 60%)
   else if (lower.startsWith("hsl")) {
@@ -419,7 +446,11 @@ export function parseColor(rawInput: string, label?: string): ColorInfo | null {
     r = rgb.r;
     g = rgb.g;
     b = rgb.b;
-    if (parts[4] !== undefined) a = parseFloat(parts[4]);
+    if (parts[4] !== undefined) {
+      const alpha = parseFloat(parts[4]);
+      if (!Number.isFinite(alpha)) return null;
+      a = Math.min(1, Math.max(0, alpha));
+    }
   } else {
     return null;
   }
@@ -428,12 +459,15 @@ export function parseColor(rawInput: string, label?: string): ColorInfo | null {
   const hexFormatted = `#${toHex(r)}${toHex(g)}${toHex(b)}`;
   const hsl = rgbToHsl(r, g, b);
 
-  const lum = getRelativeLuminance(r, g, b);
-  const contrastWithWhite = Math.round(getContrastRatio(lum, 1.0) * 10) / 10;
-  const contrastWithBlack = Math.round(getContrastRatio(lum, 0.0) * 10) / 10;
+  const visible = visibleRgb(a === undefined ? { r, g, b } : { r, g, b, a });
+  const lum = getRelativeLuminance(visible.r, visible.g, visible.b);
+  const whiteRatio = getContrastRatio(lum, 1.0);
+  const blackRatio = getContrastRatio(lum, 0.0);
+  const contrastWithWhite = Math.round(whiteRatio * 10) / 10;
+  const contrastWithBlack = Math.round(blackRatio * 10) / 10;
 
-  const bestTextColor = contrastWithWhite >= contrastWithBlack ? "#FFFFFF" : "#000000";
-  const bestRatio = Math.max(contrastWithWhite, contrastWithBlack);
+  const bestTextColor = whiteRatio >= blackRatio ? "#FFFFFF" : "#000000";
+  const bestRatio = Math.max(whiteRatio, blackRatio);
 
   let wcagLevel: "AAA" | "AA" | "Fail" = "Fail";
   if (bestRatio >= 7.0) {
@@ -467,22 +501,74 @@ export function sanitizeLabel(text: string): string {
  * would drop styles the caller applied, such as the user message background.
  */
 export function highlightAnsi(text: string, bg: RGB, restore = ""): string {
-  const lum = getRelativeLuminance(bg.r, bg.g, bg.b);
+  const visible = visibleRgb(bg);
+  const lum = getRelativeLuminance(visible.r, visible.g, visible.b);
   const fg = getContrastRatio(lum, 1.0) >= getContrastRatio(lum, 0.0) ? "255;255;255" : "0;0;0";
-  return `\x1b[38;2;${fg}m\x1b[48;2;${bg.r};${bg.g};${bg.b}m${text}\x1b[0m${restore}`;
+  return `\x1b[38;2;${fg}m\x1b[48;2;${visible.r};${visible.g};${visible.b}m${text}\x1b[0m${restore}`;
 }
 
-const SGR_SEQUENCE = /\x1b\[[0-9;]*m/g;
+/** Active terminal attributes to restore after drawing a chip. */
+export interface SgrScan {
+  sequences: Map<number, string>;
+}
 
-/** Collects the SGR sequences that are still active at `end`, so they can be re-emitted after a reset. */
-export function activeSgrBefore(text: string, end: number): string {
-  const sequences = text.slice(0, end).match(SGR_SEQUENCE);
-  if (!sequences) return "";
-  let start = 0;
-  for (let i = 0; i < sequences.length; i++) {
-    if (/^\x1b\[0?m$/.test(sequences[i]!)) start = i + 1;
+export function createSgrScan(): SgrScan {
+  return { sequences: new Map() };
+}
+
+const SGR_RESET_GROUPS = new Map<number, readonly number[]>([
+  [22, [1, 2]], [23, [3, 20]], [24, [4, 21]], [25, [5, 6]], [27, [7]],
+  [28, [8]], [29, [9]], [39, [38]], [49, [48]], [54, [51, 52]], [55, [53]],
+  [59, [58]], [65, [60, 61, 62, 63, 64]], [75, [73, 74]],
+]);
+
+function applySgr(params: string, active: Map<number, string>): void {
+  const values = params.split(";");
+  for (let index = 0; index < values.length; index++) {
+    const code = Number(values[index]);
+    if (code === 0) {
+      active.clear();
+      continue;
+    }
+    const reset = SGR_RESET_GROUPS.get(code);
+    if (reset) {
+      for (const property of reset) active.delete(property);
+      continue;
+    }
+    if (code === 38 || code === 48 || code === 58) {
+      const mode = values[index + 1];
+      const end = index + (mode === "2" ? 5 : mode === "5" ? 3 : 1);
+      if (end > index + 1 && end <= values.length) {
+        active.set(code, `\x1b[${values.slice(index, end).join(";")}m`);
+        index = end - 1;
+      }
+      continue;
+    }
+    if ((code >= 30 && code <= 37) || (code >= 90 && code <= 97)) {
+      active.set(38, `\x1b[${code}m`);
+    } else if ((code >= 40 && code <= 47) || (code >= 100 && code <= 107)) {
+      active.set(48, `\x1b[${code}m`);
+    } else if (code > 0 && code <= 107) {
+      active.set(code, `\x1b[${code}m`);
+    }
   }
-  return sequences.slice(start).join("");
+}
+
+/** Advance through the input once while keeping only the effective SGR attributes. */
+export function consumeSgr(text: string, from: number, to: number, scan: SgrScan): void {
+  for (const match of text.slice(from, to).matchAll(/\x1b\[([0-9;]*)m/g)) {
+    applySgr(match[1] ?? "", scan.sequences);
+  }
+}
+
+export function restoreSgr(scan: SgrScan): string {
+  return [...scan.sequences.values()].join("");
+}
+
+export function activeSgrBefore(text: string, end: number): string {
+  const scan = createSgrScan();
+  consumeSgr(text, 0, end, scan);
+  return restoreSgr(scan);
 }
 
 /**
@@ -493,6 +579,7 @@ export function formatColorLine(color: ColorInfo): string {
   const { h, s, l } = color.hsl;
 
   const hexChip = highlightAnsi(color.hex, color.rgb);
+  const alphaPart = color.rgb.a === undefined ? "" : `  \x1b[90ma ${color.rgb.a}\x1b[0m`;
 
   // WCAG Badge
   const textIcon = color.bestTextColor === "#FFFFFF" ? "\x1b[97m[White\x1b[0m" : "\x1b[30;1m[Black\x1b[0m";
@@ -501,7 +588,7 @@ export function formatColorLine(color: ColorInfo): string {
 
   const labelPart = color.label ? ` \x1b[36m• ${sanitizeLabel(color.label)}\x1b[0m` : "";
 
-  return `  ${hexChip}  \x1b[90mrgb(${r}, ${g}, ${b})\x1b[0m  \x1b[90mhsl(${h}°, ${s}%, ${l}%)\x1b[0m  ${wcagBadge}${labelPart}`;
+  return `  ${hexChip}  \x1b[90mrgb(${r}, ${g}, ${b})\x1b[0m  \x1b[90mhsl(${h}°, ${s}%, ${l}%)\x1b[0m${alphaPart}  ${wcagBadge}${labelPart}`;
 }
 
 /**

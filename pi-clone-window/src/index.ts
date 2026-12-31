@@ -6,8 +6,9 @@
 //   /child                                                              show the session tree
 //
 // The clone writes the branch with SessionManager.createBranchedSession() and starts
-// `pi --session <file>` through herdr-app, so the current window stays on the parent session. The
-// built-in /clone calls ctx.fork(), which replaces the running session, so it is never used here.
+// `pi --session-dir <dir> --session <file>` through herdr-app when the parent uses a custom
+// session directory, so the current window stays on the parent session. The built-in /clone calls
+// ctx.fork(), which replaces the running session, so it is never used here.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import { registerCloneCommands } from "./clone.ts";

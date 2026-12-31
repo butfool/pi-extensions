@@ -133,7 +133,7 @@ try {
   check((await suggest("请使用 find-do")) === null);
   check((await suggest("请使用 $nope-not-a-skill")) === null);
 
-  check(provider.shouldTriggerFileCompletion(["请使用 $doc"], 0, 8) === false);
+  check(provider.shouldTriggerFileCompletion(["请使用 $doc"], 0, 8) === true);
   check(provider.shouldTriggerFileCompletion(["请使用 @src"], 0, 8) === true);
 
   const applied = provider.applyCompletion(["使用 $doc，继续"], 0, 7, { value: "$find-docs", label: "find-docs" }, "$doc");
@@ -148,26 +148,21 @@ try {
   const component = renderer({ content: block, customType: extension.MESSAGE_TYPE }, { expanded: false, outputPad: 1 });
   check(component instanceof sdk.SkillInvocationMessageComponent);
 
-  const entries = () => session.sessionManager.getBranch();
-  const customMessages = () => entries().filter((entry) => entry.type === "custom_message");
-
   const first = await session.extensionRunner.emitInput("请使用$find-docs，然后继续", undefined, "rpc", undefined);
-  check(first.action === "continue");
-  const customs = customMessages();
-  check(customs.length === 1);
-  check(customs[0].customType === extension.MESSAGE_TYPE);
-  check(customs[0].display === true);
-  check(String(customs[0].content) === block);
+  check(first.action === "transform");
+  check(first.text === block + "\n\n请使用$find-docs，然后继续");
 
   const leading = await session.extensionRunner.emitInput("/skill:find-docs 处理一下", undefined, "rpc", undefined);
   check(leading.action === "continue");
-  check(customMessages().length === 1);
 
-  const multiple = await session.extensionRunner.emitInput("$simplify 和 $find-docs 一起", undefined, "rpc", undefined);
-  check(multiple.action === "continue");
-  const afterMultiple = customMessages();
-  check(afterMultiple.length === 3);
-  check(afterMultiple.slice(-2).map((entry) => entry.details.name).join() === "simplify,find-docs");
+  for (const behavior of ["steer", "followUp"]) {
+    const multiple = await session.extensionRunner.emitInput("$simplify 和 $find-docs 一起", undefined, "rpc", behavior);
+    check(multiple.action === "transform");
+    check(multiple.text.startsWith('<skill name="simplify"'));
+    check(multiple.text.includes(block));
+    check(multiple.text.endsWith("$simplify 和 $find-docs 一起"));
+  }
+  check(!session.sessionManager.getBranch().some(entry => entry.type === "custom_message"));
 
   // Pi lists the skills it found when it loaded resources. A skill removed since then keeps
   // its command while the file it points at is gone; expanding it, or completing it, must not
@@ -176,7 +171,6 @@ try {
 
   const removedInput = await session.extensionRunner.emitInput("请使用 $simplify", undefined, "rpc", undefined);
   check(removedInput.action === "continue");
-  check(customMessages().length === 3);
   check(names("$simplify").length === 0);
   check(names("$find-docs 和 $simplify").join() === "find-docs");
 

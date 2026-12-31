@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.4] - 2026-12-31
+
+- Keep the inspector accessible in short or narrow terminals.
+
+- Scroll the provider and model lists so the highlighted row stays visible when the list is taller than the terminal.
+- Draw only the visible provider and model rows.
+- Save global and project defaults through Pi's locked settings files, keeping unrelated concurrent edits.
+
 ## [0.1.3] - 2026-11-27
 
 - Group Magpie model sources as selectable provider entries, pin Router first, and visually distinguish Magpie and Local sections.

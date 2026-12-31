@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.5] - 2026-12-31
+
+- Show newest named sessions on the banner as Pi finishes reading the project session store.
+
 ## [0.3.4] - 2026-12-29
 
 - Replace the fullscreen wordmark’s hover highlight with a short hop of the dot.

@@ -50,8 +50,27 @@ const MIN_ROWS = 6;
 
 const VIEWER_LABEL = "Open in image viewer";
 
-/** Decoded PNGs by path, so a redraw at a new width does not re-read the file. */
+/** Decoded PNGs kept in memory. A redraw at a new width reuses the entry; older entries are dropped. */
+export const IMAGE_CACHE_LIMIT = 16;
+const IMAGE_CACHE_DATA_LIMIT = 16 * 1024 * 1024;
 const images = new Map<string, CachedImage>();
+
+/** Number of decoded PNGs currently held. */
+export function imageCacheSize(): number {
+	return images.size;
+}
+
+function rememberImage(file: string, image: CachedImage): void {
+	images.delete(file);
+	if (image.base64.length > IMAGE_CACHE_DATA_LIMIT) return;
+	images.set(file, image);
+	let bytes = [...images.values()].reduce((total, current) => total + current.base64.length, 0);
+	for (const [oldest, cached] of images) {
+		if (images.size <= IMAGE_CACHE_LIMIT && bytes <= IMAGE_CACHE_DATA_LIMIT) break;
+		images.delete(oldest);
+		bytes -= cached.base64.length;
+	}
+}
 
 /** Rows one diagram may take in the transcript: most of the screen, never all of it. */
 export function figureRowLimit(): number {
@@ -67,15 +86,22 @@ function loadImage(file: string): CachedImage | undefined {
 		return undefined;
 	}
 	const cached = images.get(file);
-	if (cached?.mtimeMs === mtimeMs) return cached;
+	if (cached?.mtimeMs === mtimeMs) {
+		rememberImage(file, cached);
+		return cached;
+	}
 	try {
 		const base64 = readFileSync(file).toString("base64");
 		const dimensions = getPngDimensions(base64);
-		if (!dimensions) return undefined;
+		if (!dimensions) {
+			images.delete(file);
+			return undefined;
+		}
 		const image: CachedImage = { mtimeMs, base64, dimensions, imageId: undefined };
-		images.set(file, image);
+		rememberImage(file, image);
 		return image;
 	} catch {
+		images.delete(file);
 		return undefined;
 	}
 }
@@ -92,9 +118,9 @@ function viewerLink(file: string): string {
  * naming the file when the terminal draws no images.
  */
 export function imageLines(file: string, availableWidth: number): string[] {
-	const image = loadImage(file);
 	const width = Math.max(1, availableWidth - 2);
 	const capabilities = getCapabilities();
+	const image = capabilities.images ? loadImage(file) : undefined;
 
 	if (image && capabilities.images) {
 		// Both caps: the image scales down uniformly to the largest size that fits the width and the row limit.

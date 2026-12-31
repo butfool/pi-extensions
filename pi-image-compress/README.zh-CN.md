@@ -29,9 +29,10 @@ Pi 会把进入会话的图片全部保留在对话历史中，并且每一轮�
 
 - 覆盖两类入口：任意工具结果里的图片（`read`、MCP 工具、codemode 的 `image()`），以及随提示词附加的图片（TUI 粘贴、`@file`、RPC 调用）。
 - 先把图片缩放进 1536×2048，再按 82、74、66、58、50 的顺序逐级尝试 WebP 质量，直到 base64 长度不超过 120 KiB。
-- 已经在方框内且不超过 30 KiB 的图片原样透传，一个字节都不改。
-- 工具结果里的图片发生缩放时，追加一行原始尺寸与坐标换算倍数，让模型能把压缩图上的点击位置映射回原图。
+- 已经在方框内且不超过 30 KiB 的图片原样透传。动态图压缩后保留各帧和播放时长。
+- 工具结果里的图片发生缩放时，追加一行原始尺寸与坐标换算倍数，让模型能把压缩图上的点击位置映射回原图。尺寸按 EXIF 方向校正后的显示尺寸计算。
 - 把 `read` 工具写入的 `Read image file [image/png]` 改写为实际发送的格式。
+- 改写工具结果时同时返回 `structuredContent`，并压缩其中的图片块，codemode 脚本仍能拿到图片，而不是丢掉结构化结果。
 - 无法压到上限以内时抛出错误，Pi 会报告扩展错误。
 
 ## 快速开始
@@ -113,15 +114,15 @@ pi remove npm:pi-image-compress
 
 | 钩子 | 覆盖范围 | 具体动作 |
 |---|---|---|
-| `tool_result` | 工具返回的内容：`read`、MCP 工具、codemode 的 `image()` | 替换图片块的编码，为缩放过的图片追加尺寸注解，改写 `Read image file [...]` 行 |
+| `tool_result` | 工具返回的内容：`read`、MCP 工具、codemode 的 `image()` | 重编码 `content` 和 `structuredContent` 里的图片块，为缩放过的图片追加尺寸注解，改写 `Read image file [...]` 行，并返回 `structuredContent`，避免 Pi 把它丢掉 |
 | `input` | 随提示词附加的图片：TUI 粘贴、`@file` 参数、RPC 调用 | 替换图片块的编码并返回 `transform`，提示词正文保持不变 |
 
 单张图片的处理：
 
 - 本来就是 WebP、尺寸在方框内、base64 不超过 120 KiB：不改动。
 - 尺寸在方框内、base64 不超过 30 KiB：不改动。
-- 其余情况：缩放进方框，按质量阶梯编码；五档全部超出上限时，尺寸按 25% 递减后重新尝试。
-- 输出尺寸小于原图时，在图片后面追加一个文本块：`[Image: original WxH, displayed at WxH. Multiply coordinates by N to map to original image.]`
+- 其余情况：先按 EXIF 方向旋转，再缩放进方框，按质量阶梯编码；五档全部超出上限时，尺寸按 25% 递减后重新尝试。每个目标尺寸只旋转和缩放一次，质量尝试复用这条处理管线。
+- 输出尺寸小于校正后的原图时，在图片后面追加一个文本块：`[Image: original WxH, displayed at WxH. Multiply coordinates by N to map to original image.]`
 
 压缩失败会抛出错误。Pi 记录一条扩展错误并保留原始图片，这次请求仍然会带着超限的图片发出。
 
@@ -163,7 +164,7 @@ npm run typecheck --workspace pi-image-compress
 npm test --workspace pi-image-compress
 ```
 
-`npm test --workspace pi-image-compress` 用 `node --test` 运行 `tests/compress.test.mjs`，借助 Node 内置的类型剥离加载 `index.ts`。六个用例覆盖导出的 `compressImage` 与两个钩子：2400×1600 的 PNG 转成上限内的 WebP 并缩放到 1536×1024、小图原样透传、`tool_result` 钩子改写图片与注解与格式行、没有图片的结果被忽略、`input` 钩子对大图返回 `transform`、对小图返回 `continue`。
+`npm test --workspace pi-image-compress` 用 `node --test` 运行 `tests/compress.test.mjs`，借助 Node 内置的类型剥离加载 `index.ts`。九个用例覆盖导出的 `compressImage` 与两个钩子：2400×1600 的 PNG 转成上限内的 WebP 并缩放到 1536×1024、小图原样透传、`tool_result` 钩子改写图片与注解与格式行、没有图片的结果被忽略、`input` 钩子对大图返回 `transform`、对小图返回 `continue`、EXIF 方向 5 到 8 按显示尺寸处理，以及为 codemode 保留并重压缩 `structuredContent`。
 
 ### 发布
 

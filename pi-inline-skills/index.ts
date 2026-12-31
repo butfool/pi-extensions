@@ -15,6 +15,8 @@ import {
 } from "@earendil-works/pi-tui";
 
 export const MESSAGE_TYPE = "inline-skill";
+const COLLECT_INLINE_SKILLS = "pi-inline-skills:collect";
+const EXPAND_SKILL_ARGUMENTS = "pi-skill-arguments:expand";
 
 export type SkillRef = {
   name: string;
@@ -51,13 +53,13 @@ const MAX_SUGGESTIONS = 20;
  * command points at is gone. Such a command no longer names a skill, so it is left out here
  * instead of being expanded from a file that no longer exists.
  */
-function skillMap(commands: readonly SlashCommandInfo[]): Map<string, SkillRef> {
+function skillMap(commands: readonly SlashCommandInfo[], checkFiles = true): Map<string, SkillRef> {
   const skills = new Map<string, SkillRef>();
   for (const command of commands) {
     if (command.source !== "skill") continue;
     const name = command.name.startsWith("skill:") ? command.name.slice(6) : command.name;
     const path = command.sourceInfo.path;
-    if (!existsSync(path)) continue;
+    if (checkFiles && !existsSync(path)) continue;
     skills.set(name, {
       name,
       path,
@@ -83,21 +85,23 @@ export function collectSkillInvocations(
   text: string,
   commands: readonly SlashCommandInfo[],
 ): SkillRef[] {
-  const skills = skillMap(commands);
-  // Pi expands a leading `/skill:name` command itself; the same skill must not
-  // enter context twice when the message also mentions it inline.
-  const handledByPi = LEADING_SKILL_COMMAND.exec(text)?.[1];
-  const found = new Map<string, SkillRef>();
-
+  const leading = LEADING_SKILL_COMMAND.exec(text)?.[1];
+  const names = new Set<string>();
   for (const match of text.matchAll(SKILL_TOKEN)) {
-    const [, marker, name] = match as unknown as [string, string, string];
-    if (marker === "/skill:" && match.index === 0) continue;
-    const skill = skills.get(name);
-    if (!skill || skill.name === handledByPi) continue;
-    found.set(name, skill);
+    const name = match[2];
+    if (name && name !== leading) names.add(name);
   }
+  if (names.size === 0) return [];
 
-  return [...found.values()];
+  const matches = commands.filter(command => {
+    const name = command.name.replace(/^skill:/, "");
+    return command.source === "skill" && names.has(name);
+  });
+  const skills = skillMap(matches);
+  return [...names].flatMap(name => {
+    const skill = skills.get(name);
+    return skill ? [skill] : [];
+  });
 }
 
 /** The block Pi renders as a collapsible skill card and parses back with `parseSkillBlock`. */
@@ -122,7 +126,7 @@ export function createSkillProvider(
   getSkills: () => Map<string, SkillRef>,
 ): AutocompleteProvider {
   return {
-    triggerCharacters: ["$"],
+    triggerCharacters: [...new Set([...(current.triggerCharacters ?? []), "$"])],
 
     getSuggestions(lines, cursorLine, cursorCol, options) {
       const beforeCursor = (lines[cursorLine] ?? "").slice(0, cursorCol);
@@ -132,9 +136,12 @@ export function createSkillProvider(
       const marker = match[1] as string;
       const query = match[2] as string;
       const skills = [...getSkills().values()];
-      const items: AutocompleteItem[] = (query ? fuzzyFilter(skills, query, (skill) => skill.name) : skills)
-        .slice(0, MAX_SUGGESTIONS)
-        .map((skill) => ({ value: `${marker}${skill.name}`, label: skill.name, description: skill.description }));
+      const items: AutocompleteItem[] = [];
+      for (const skill of query ? fuzzyFilter(skills, query, (entry) => entry.name) : skills) {
+        if (!existsSync(skill.path)) continue;
+        items.push({ value: `${marker}${skill.name}`, label: skill.name, description: skill.description });
+        if (items.length === MAX_SUGGESTIONS) break;
+      }
 
       if (items.length === 0) return Promise.resolve(null);
       return Promise.resolve({ prefix: `${marker}${query}`, items });
@@ -158,7 +165,7 @@ export function createSkillProvider(
     },
 
     shouldTriggerFileCompletion(lines, cursorLine, cursorCol) {
-      if (COMPLETION_TOKEN.test((lines[cursorLine] ?? "").slice(0, cursorCol))) return false;
+      if (COMPLETION_TOKEN.test((lines[cursorLine] ?? "").slice(0, cursorCol))) return true;
       return current.shouldTriggerFileCompletion?.(lines, cursorLine, cursorCol) ?? true;
     },
   };
@@ -183,28 +190,43 @@ export default function inlineSkills(pi: ExtensionAPI): void {
 
   pi.on("session_start", (_event, ctx) => {
     ctx.ui.addAutocompleteProvider((current) =>
-      createSkillProvider(current, () => skillMap(pi.getCommands())),
+      createSkillProvider(current, () => skillMap(pi.getCommands(), false)),
     );
   });
 
-  pi.on("input", (event) => {
-    const skills = collectSkillInvocations(event.text, pi.getCommands());
-    if (skills.length === 0) return;
+  function inlineBlocks(prompt: string): string[] {
+    if ((!prompt.includes("$") && !prompt.includes("/skill:")) || prompt.startsWith("<skill ")) return [];
+    return collectSkillInvocations(prompt, pi.getCommands()).flatMap(skill => {
+      try {
+        return [buildSkillBlock(skill)];
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+        throw error;
+      }
+    });
+  }
 
-    for (const skill of skills) {
-      pi.sendMessage(
-        {
-          customType: MESSAGE_TYPE,
-          content: buildSkillBlock(skill),
-          display: true,
-          details: { name: skill.name },
-        },
-        event.streamingBehavior ? { deliverAs: event.streamingBehavior } : undefined,
-      );
+  pi.events.on(COLLECT_INLINE_SKILLS, (request) => {
+    if (request && typeof request === "object" && "text" in request && typeof request.text === "string" &&
+      "add" in request && typeof request.add === "function") {
+      request.add(inlineBlocks(request.text));
     }
+  });
 
-    // The message keeps the markers the user typed; each skill's instructions
-    // arrive as its own context message above it.
-    return { action: "continue" };
+  pi.on("input", (event) => {
+    const blocks = inlineBlocks(event.text);
+    if (blocks.length === 0) return;
+    let prompt = event.text;
+    if (LEADING_SKILL_COMMAND.test(prompt)) {
+      // Keep the leading command for Pi unless the argument extension can expand it.
+      if (event.source !== "extension") {
+        pi.events.emit(EXPAND_SKILL_ARGUMENTS, {
+          text: prompt,
+          expand: (expanded: string) => { prompt = expanded; },
+        });
+      }
+      return { action: "transform", text: [prompt, ...blocks].join("\n\n") };
+    }
+    return { action: "transform", text: [...blocks, prompt].join("\n\n") };
   });
 }

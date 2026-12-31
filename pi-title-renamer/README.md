@@ -21,7 +21,7 @@ The title model returns one line in the form `<CODE>: <Title>`.
 
 ## Configuration
 
-Configuration is read from `~/.pi/agent/title-renamer.json` and, when present, `<cwd>/.pi/title-renamer.json`, with project values merged over global values. Defaults:
+The global configuration is `title-renamer.json` in Pi's active agent directory. In a trusted project, `<cwd>/.pi/title-renamer.json` can override the global values. Defaults:
 
 ```json
 {
@@ -55,10 +55,10 @@ Configuration is read from `~/.pi/agent/title-renamer.json` and, when present, `
 
 ## Naming behaviour
 
-- Automatic naming runs once per session, after the assistant starts replying, so the title model sees the conversation context and opening reply. A session that was already named is not named again automatically until `/rename-title --reset`.
+- Automatic naming runs after the assistant starts replying, so the title model sees the conversation context and opening reply. Completed names apply across branches of the session. `/rename-title --reset` allows another automatic name, and an interrupted attempt can retry after reopening. A manual rename cancels the pending automatic attempt.
 - Low-signal prompts (greetings, thanks, bare numbers) and attachment-only prompts skip the first model pass. If the assistant produces enough reply text, naming is retried from the conversation context before using the fallback title.
 - When generation fails, the fallback title prefers a usable topic from the user's prompt, then the prefix plus the project name when `fallback.useProjectName` is enabled, then the prefix alone.
-- Inside a Herdr pane, the extension also renames the Herdr tab directly and clears the tab label when the session ends or a new session starts.
+- Inside a Herdr pane, the extension also renames the Herdr tab directly and clears labels it set when the session ends or is replaced.
 - A persisted title is restored at `session_start`.
 
 ## Install

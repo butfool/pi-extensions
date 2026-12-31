@@ -97,7 +97,7 @@ test("wrapTextLines packs the transcript solid and marks line breaks", () => {
 	assert.equal(restoreNewlines(literal.join("")), "progress ### done");
 });
 
-test("buildArchiveContent drops frames past the payload budget and keeps the newest", () => {
+test("buildArchiveContent drops frames past the payload budget and keeps the newest", async () => {
 	const frames = ["frame-000.png", "frame-001.png", "frame-002.png"];
 	const archive = {
 		version: 1,
@@ -111,7 +111,7 @@ test("buildArchiveContent drops frames past the payload budget and keeps the new
 		stats: { frames: 3, totalChars: 12, textChars: 8, truncatedChars: 0, base64Bytes: 1200 },
 	};
 	const payload = Buffer.alloc(300, 1);
-	const blocks = buildArchiveContent(archive, {
+	const blocks = await buildArchiveContent(archive, {
 		vision: true,
 		textFallbackChars: 24_000,
 		maxFrameDataBytes: 800,
@@ -123,16 +123,16 @@ test("buildArchiveContent drops frames past the payload budget and keeps the new
 	assert.equal(blocks.at(-1).type, "text");
 	assert.ok(blocks.at(-1).text.includes(ARCHIVE_CLOSE));
 
-	const textOnly = buildArchiveContent(archive, {
+	const textOnly = await buildArchiveContent(archive, {
 		vision: true,
 		textFallbackChars: 24_000,
 		maxFrameDataBytes: 0,
-		readFrame: () => payload,
+		readFrame: () => assert.fail("text fallback should not read PNG frames"),
 	});
 	assert.equal(textOnly.filter((block) => block.type === "image").length, 0);
-	assert.ok(textOnly.some((block) => block.type === "text" && block.text.includes("3 archived image frames could not be included")));
+	assert.ok(textOnly.some((block) => block.type === "text" && block.text.includes(archive.sourceText)));
 
-	const capped = buildArchiveContent(archive, {
+	const capped = await buildArchiveContent(archive, {
 		vision: true,
 		textFallbackChars: 24_000,
 		maxFrameDataBytes: 3_000_000,
@@ -178,7 +178,7 @@ test("snapcompact writes PNG frames, stores an archive, and expands to image blo
 	assert.ok(archive, "archive round-trips through details");
 	assert.ok(archive.frameFiles.length >= 1);
 	assert.equal(archive.stats.frames, archive.frameFiles.length);
-	assert.equal(archive.framesDir, "multi-compact-frames/2026-12-29T12-00-00-000Z");
+	assert.match(archive.framesDir, /^multi-compact-frames[\\/]2026-12-29T12-00-00-000Z-[\da-f-]{36}$/);
 	assert.match(built.compaction.summary, /Resume the prior conversation/);
 	const stats = built.compaction.details.multiCompact.stats;
 	assert.equal(stats.frameTokens, archive.frameFiles.length * FRAME_TOKEN_ESTIMATE);
@@ -194,7 +194,7 @@ test("snapcompact writes PNG frames, stores an archive, and expands to image blo
 		assert.equal(bytes.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
 	}
 
-	const visionBlocks = buildArchiveContent(archive, {
+	const visionBlocks = await buildArchiveContent(archive, {
 		vision: true,
 		textFallbackChars: config.textFallbackChars,
 		readFrame: (filename) => fs.readFileSync(path.join(sessionDir, archive.framesDir, filename)),
@@ -204,7 +204,7 @@ test("snapcompact writes PNG frames, stores an archive, and expands to image blo
 	assert.ok(visionBlocks.some((block) => block.type === "image" && block.mimeType === "image/png"));
 	assert.ok(visionBlocks.at(-1).text.includes(ARCHIVE_CLOSE));
 
-	const textBlocks = buildArchiveContent(archive, {
+	const textBlocks = await buildArchiveContent(archive, {
 		vision: false,
 		textFallbackChars: config.textFallbackChars,
 		readFrame: () => undefined,
@@ -215,7 +215,7 @@ test("snapcompact writes PNG frames, stores an archive, and expands to image blo
 	assert.ok(!textBlocks.some((block) => block.type === "image"));
 });
 
-test("non-vision expansion carries the kept text once, without repeating the text edges", () => {
+test("non-vision expansion carries the kept text once, without repeating the text edges", async () => {
 	const archive = {
 		version: 1,
 		leadIn: "lead in",
@@ -227,7 +227,7 @@ test("non-vision expansion carries the kept text once, without repeating the tex
 		frameFiles: ["frame-000.png"],
 		stats: { frames: 1, totalChars: 27, textChars: 18, truncatedChars: 0, base64Bytes: 0 },
 	};
-	const blocks = buildArchiveContent(archive, {
+	const blocks = await buildArchiveContent(archive, {
 		vision: false,
 		textFallbackChars: 24_000,
 		readFrame: () => undefined,
@@ -333,6 +333,14 @@ test("maxFrames: 0 keeps a bounded text-only archive instead of the whole transc
 	assert.equal(plan.frameLineGroups.length, 0);
 	assert.equal(plan.textTail.length, 110 * config.linesPerFrame);
 	assert.ok(plan.truncatedChars > 0);
+});
+
+test("a text-only archive preserves every row when the transcript fits", () => {
+	const lines = ["first", "second", "third", "newest"];
+	const plan = planArchive(lines, { ...DEFAULT_CONFIG.snapcompact, maxFrames: 0 });
+	assert.equal(plan.truncatedChars, 0);
+	assert.match(plan.textHead, /first.*newest/);
+	assert.deepEqual(plan.frameLineGroups, []);
 });
 
 test("archiveFromDetails rejects malformed details", () => {

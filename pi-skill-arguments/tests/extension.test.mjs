@@ -90,13 +90,15 @@ try {
   check(issue.filePath === join(issueDir, "SKILL.md"));
   check(issue.body === "Fix issue $0 (also $issue) on $1. Raw: $ARGUMENTS");
 
-  // The completion list keeps the plain command name, the hint lands in the input line.
+  // The completion list keeps the command name and reports a visual hint separately.
+  let shown;
   const provider = extension.createSkillHintProvider(
     new tui.CombinedAutocompleteProvider(
       commands.map((command) => ({ name: command.name, description: command.description })),
       cwd,
     ),
-    () => skills,
+    name => skills.get(name),
+    hint => { shown = hint; },
   );
   const suggestions = await provider.getSuggestions(["/fix"], 0, 4, { signal: new AbortController().signal });
   check(suggestions.items.some((item) => item.value === "skill:fix-issue"));
@@ -107,7 +109,8 @@ try {
 
   const selected = suggestions.items.find((item) => item.value === "skill:fix-issue");
   const applied = provider.applyCompletion(["/fix"], 0, 4, selected, "/fix");
-  check(applied.lines[0] === "/skill:fix-issue [issue-number] [branch]", applied.lines[0]);
+  check(applied.lines[0] === "/skill:fix-issue ", applied.lines[0]);
+  check(shown?.text === "[issue-number] [branch]");
   check(applied.cursorCol === "/skill:fix-issue ".length, String(applied.cursorCol));
 
   const noHint = await provider.getSuggestions(["/no-h"], 0, 5, { signal: new AbortController().signal });
@@ -135,7 +138,7 @@ try {
   );
   check(untouched.action === "continue", untouched.action);
 
-  // The hint is removed before the invocation is expanded.
+  // An argument spelling the same text as a visual hint remains literal.
   const withHint = await session.extensionRunner.emitInput(
     "/skill:fix-issue [issue-number] [branch] 42 dev",
     undefined,
@@ -143,8 +146,7 @@ try {
     undefined,
   );
   check(withHint.action === "transform", withHint.action);
-  check(!withHint.text.includes("[issue-number]"), withHint.text);
-  check(withHint.text.includes("Fix issue 42 (also 42) on dev."), withHint.text);
+  check(withHint.text.includes("Fix issue [issue-number] (also [issue-number]) on [branch]."), withHint.text);
 
   // Unknown skills and plain text pass through, an invocation without arguments still expands.
   for (const text of ["/skill:unknown 42", "hello world"]) {
@@ -162,6 +164,31 @@ try {
   );
   check(fromExtension.action === "continue", fromExtension.action);
 
+  // Both load orders expand the leading command and preserve the original inline mention once.
+  const inline = await jiti.import("../../pi-inline-skills/index.ts");
+  const transformed = [];
+  for (const factories of [[extension.default, inline.default], [inline.default, extension.default]]) {
+    const loader = new sdk.DefaultResourceLoader({
+      cwd, agentDir, settingsManager, noExtensions: true, noSkills: true, noContextFiles: true,
+      additionalSkillPaths: [skillsRoot], extensionFactories: factories,
+    });
+    await loader.reload();
+    const { session: combined } = await sdk.createAgentSession({
+      cwd, agentDir, settingsManager, resourceLoader: loader, sessionManager: sdk.SessionManager.inMemory(cwd),
+    });
+    try {
+      await combined.bindExtensions({ mode: "print" });
+      const both = await combined.extensionRunner.emitInput("/skill:fix-issue 42 dev $no-hint", undefined, "rpc", "followUp");
+      check(both.action === "transform");
+      check(both.text.includes("Fix issue 42 (also 42) on dev."));
+      check((both.text.match(/<skill name="no-hint"/g) ?? []).length === 1);
+      transformed.push(both.text);
+    } finally {
+      combined.dispose();
+    }
+  }
+  check(transformed[0] === transformed[1]);
+
   // Pi lists the skills it found when it loaded resources. A skill removed since then keeps its
   // command while the file it points at is gone; neither the completion nor the input handler
   // may read that file.
@@ -175,7 +202,7 @@ try {
       commands.map((command) => ({ name: command.name, description: command.description })),
       cwd,
     ),
-    () => extension.collectSkillMetadata(commands),
+    name => extension.collectSkillMetadata(commands).get(name),
   );
   const removedSuggestions = await providerAfterRemoval.getSuggestions(["/no-h"], 0, 5, {
     signal: new AbortController().signal,

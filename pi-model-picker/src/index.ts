@@ -5,12 +5,11 @@
 // The inspector shows the configured per-model thinking level when settings define one.
 // Models with a configured level print it after the name; the inspector places it on the model's scale.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { CONFIG_DIR_NAME, getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { clampThinkingLevel, getSupportedThinkingLevels, type Api, type Model, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 type PickerModel = Model<Api>;
 
@@ -52,6 +51,9 @@ const MARKER_WIDTH = 5;
 
 /** Lines the picker draws around the table body: borders, title, status lines, header, and footer. */
 const CHROME_ROWS = 12;
+const DETAIL_ROWS = 25;
+const MIN_TABLE_WIDTH = 63;
+const MIN_TABLE_HEIGHT = 18;
 
 type PickerTheme = {
   fg(color: "accent" | "muted" | "dim" | "text" | "success" | "warning" | "border", text: string): string;
@@ -69,14 +71,16 @@ const formatRate = (rate: number): string => `$${rate.toLocaleString("en-US", { 
 
 class ModelPicker {
   private providerIndex: number;
+  private providerScroll = 0;
   private modelIndex = 0;
+  private modelScroll = 0;
   private column: "provider" | "model" = "provider";
   private readonly requiredRows: number;
   private readonly providerRows: Array<{ title?: string; entry?: ProviderEntry; spacer?: boolean }>;
   private readonly entries: ProviderEntry[];
 
   constructor(
-    private readonly byProvider: Map<string, PickerModel[]>,
+    byProvider: Map<string, PickerModel[]>,
     providers: string[],
     private readonly current: PickerModel | undefined,
     private readonly defaults: SavedDefaults,
@@ -119,18 +123,17 @@ class ModelPicker {
     const currentIndex = this.models.findIndex((model) => model.provider === current?.provider && model.id === current.id);
     this.modelIndex = Math.max(0, currentIndex);
     this.requiredRows = this.measureRows();
+    this.updateViewport();
   }
 
-  /** Tallest content the table body must hold, so the box keeps one height while navigating. */
   private measureRows(): number {
-    const modelCounts = this.entries.map((entry) => entry.models.length);
-    const inspectorCounts = [...this.byProvider.values()].flat().map((model) => this.details(model, 40).length);
-    return Math.max(12, this.providerRows.length, ...modelCounts, ...inspectorCounts);
+    return this.entries.reduce((rows, entry) => Math.max(rows, entry.models.length), Math.max(DETAIL_ROWS, this.providerRows.length));
   }
 
   /** Table body height: the tallest content, clamped to the terminal so a resize still fits. */
   private get bodyRows(): number {
-    return Math.min(this.requiredRows, Math.max(12, this.terminalRows() - CHROME_ROWS));
+    const chrome = this.compact ? 3 : CHROME_ROWS;
+    return Math.min(this.requiredRows, Math.max(1, this.terminalRows() - chrome));
   }
 
   private get entry(): ProviderEntry | undefined {
@@ -149,14 +152,6 @@ class ModelPicker {
     return this.models[this.modelIndex];
   }
 
-  private get modelRowLines(): string[] {
-    return this.models.map((model, index) =>
-      this.item(model.name, this.column === "model" && index === this.modelIndex, this.markers(model), this.modelColumnWidth, this.levelTag(model)),
-    );
-  }
-
-  private modelColumnWidth = 25;
-
   private markers(model: PickerModel): string {
     const ref = modelRef(model);
     return [
@@ -166,12 +161,40 @@ class ModelPicker {
     ].filter(Boolean).join(" ").padEnd(MARKER_WIDTH);
   }
 
+  private compact = false;
+  private showDetails = false;
+  private detailScroll = 0;
+
   handleInput(data: string): void {
     if (matchesKey(data, Key.escape) || matchesKey(data, Key.ctrl("c"))) {
       this.onCancel();
       return;
     }
 
+    if (matchesKey(data, "i")) {
+      this.showDetails = !this.showDetails;
+      return;
+    }
+    if (this.showDetails && (matchesKey(data, Key.up) || matchesKey(data, Key.down))) {
+      this.detailScroll = Math.max(0, this.detailScroll + (matchesKey(data, Key.down) ? 1 : -1));
+      return;
+    }
+
+    if (matchesKey(data, Key.pageDown) || matchesKey(data, Key.pageUp)) {
+      const step = Math.max(1, this.bodyRows - 1);
+      if (this.compact && !this.showDetails) {
+        this.showDetails = true;
+      } else {
+        this.detailScroll = Math.max(0, this.detailScroll + (matchesKey(data, Key.pageDown) ? step : -step));
+      }
+      return;
+    }
+
+    if (matchesKey(data, Key.left) || matchesKey(data, Key.right) || matchesKey(data, Key.tab) ||
+        matchesKey(data, Key.up) || matchesKey(data, Key.down)) {
+      this.showDetails = false;
+      this.detailScroll = 0;
+    }
     if (matchesKey(data, Key.left)) {
       this.column = "provider";
       return;
@@ -211,6 +234,33 @@ class ModelPicker {
       return;
     }
     if (matchesKey(data, Key.enter) && this.selected) this.onSelect(this.selected);
+  }
+
+  /** Keep `selected` inside a viewport of `viewport` rows drawn from `length` rows. */
+  private reveal(scroll: number, selected: number, length: number, viewport: number): number {
+    const maxScroll = Math.max(0, length - viewport);
+    const next = Math.min(Math.max(0, scroll), maxScroll);
+    if (selected < next) return selected;
+    if (selected >= next + viewport) return Math.min(maxScroll, selected - viewport + 1);
+    return next;
+  }
+
+  /** Provider rows include section titles, so the selected entry is not at `providerIndex`. */
+  private selectedProviderRow(): number {
+    let entryIndex = 0;
+    for (const [row, item] of this.providerRows.entries()) {
+      if (!item.entry) continue;
+      if (entryIndex === this.providerIndex) return row;
+      entryIndex++;
+    }
+    return 0;
+  }
+
+  private updateViewport(): void {
+    const rows = this.bodyRows;
+    const providerRow = this.compact ? this.providerIndex : this.selectedProviderRow();
+    this.providerScroll = this.reveal(this.providerScroll, providerRow, this.compact ? this.entries.length : this.providerRows.length, rows);
+    this.modelScroll = this.reveal(this.modelScroll, this.modelIndex, this.models.length, rows);
   }
 
   private fit(text: string, width: number): string {
@@ -329,13 +379,49 @@ class ModelPicker {
     return lines.map((line) => line === "" ? " ".repeat(width) : line);
   }
 
+  private compactLines(width: number): string[] {
+    const rows = this.bodyRows;
+    this.updateViewport();
+    const model = this.selected ? modelRef(this.selected) : "No selection";
+    const label = this.showDetails ? "Inspector" : this.column === "provider" ? "Providers" : "Models";
+    let list: string[];
+    if (this.showDetails) {
+      list = this.detailViewport(width, rows);
+    } else if (this.column === "provider") {
+      list = this.entries.slice(this.providerScroll, this.providerScroll + rows).map((entry, offset) =>
+        this.item(entry.label, offset + this.providerScroll === this.providerIndex, "", width),
+      );
+    } else {
+      list = this.visibleModels(width, rows);
+    }
+    return [
+      this.theme.bold(`MODEL STUDIO · ${label}`),
+      model,
+      ...list,
+      "Tab panes · i inspect · Enter apply · Esc close",
+    ].slice(0, this.terminalRows()).map(line => truncateToWidth(line, width));
+  }
+
+  private visibleModels(width: number, rows: number): string[] {
+    return this.models.slice(this.modelScroll, this.modelScroll + rows).map((model, offset) => {
+      const index = this.modelScroll + offset;
+      return this.item(model.name, this.column === "model" && index === this.modelIndex, this.markers(model), width, this.levelTag(model));
+    });
+  }
+
+  private detailViewport(width: number, rows: number): string[] {
+    const details = this.details(this.selected, width);
+    this.detailScroll = Math.min(this.detailScroll, Math.max(0, details.length - rows));
+    return details.slice(this.detailScroll, this.detailScroll + rows);
+  }
+
   render(width: number): string[] {
-    const safeWidth = Math.max(40, width);
-    const innerWidth = safeWidth - 2;
+    this.compact = width < MIN_TABLE_WIDTH || this.terminalRows() < MIN_TABLE_HEIGHT;
+    if (this.compact) return this.compactLines(width);
+    const innerWidth = width - 2;
     const providerWidth = Math.max(16, Math.floor(innerWidth * 0.21));
     const modelWidth = Math.max(25, Math.floor(innerWidth * 0.35));
     const detailWidth = Math.max(16, innerWidth - providerWidth - modelWidth - 2);
-    this.modelColumnWidth = modelWidth;
     const divider = this.theme.fg("border", "│");
     const header = (label: string, column: "provider" | "model", columnWidth: number, count?: number) => {
       const focused = this.column === column;
@@ -344,28 +430,38 @@ class ModelPicker {
       return this.fit(`  ${content}`, columnWidth);
     };
 
-    let providerIndex = 0;
-    const providerLines = this.providerRows.map((row) => {
-      if (row.title !== undefined) {
-        const magpie = row.title === "Magpie";
-        const foreground = magpie ? "\u001b[38;2;20;83;45m" : "\u001b[38;2;113;63;18m";
-        const background = magpie ? "\u001b[48;2;217;242;223m" : "\u001b[48;2;255;242;204m";
-        const label = `${foreground}\u001b[1m${row.title.toUpperCase()}\u001b[22m\u001b[39m`;
-        const padding = Math.max(0, providerWidth - visibleWidth(label));
-        const left = Math.floor(padding / 2);
-        const centered = `${" ".repeat(left)}${label}${" ".repeat(padding - left)}`;
-        return `${background}${centered}\u001b[49m`;
-      }
-      if (row.spacer) return " ".repeat(providerWidth);
-      const entry = row.entry!;
-      const current = entry.models.some((model) => model.provider === this.current?.provider && model.id === this.current.id);
-      const line = this.item(entry.label, this.column === "provider" && providerIndex === this.providerIndex, current ? "●" : "", providerWidth);
-      providerIndex++;
-      return line;
-    });
-    const modelLines = this.modelRowLines;
+    this.updateViewport();
     const rows = this.bodyRows;
-    const detailLines = this.details(this.selected, detailWidth).slice(0, rows);
+    let providerIndex = 0;
+    const providerLines: string[] = [];
+    for (const [rowIndex, row] of this.providerRows.entries()) {
+      const visible = rowIndex >= this.providerScroll && rowIndex < this.providerScroll + rows;
+      if (row.title !== undefined) {
+        if (visible) {
+          const magpie = row.title === "Magpie";
+          const foreground = magpie ? "\u001b[38;2;20;83;45m" : "\u001b[38;2;113;63;18m";
+          const background = magpie ? "\u001b[48;2;217;242;223m" : "\u001b[48;2;255;242;204m";
+          const label = `${foreground}\u001b[1m${row.title.toUpperCase()}\u001b[22m\u001b[39m`;
+          const padding = Math.max(0, providerWidth - visibleWidth(label));
+          const left = Math.floor(padding / 2);
+          const centered = `${" ".repeat(left)}${label}${" ".repeat(padding - left)}`;
+          providerLines.push(`${background}${centered}\u001b[49m`);
+        }
+        continue;
+      }
+      if (row.spacer) {
+        if (visible) providerLines.push(" ".repeat(providerWidth));
+        continue;
+      }
+      const entry = row.entry!;
+      if (visible) {
+        const current = entry.models.some((model) => model.provider === this.current?.provider && model.id === this.current.id);
+        providerLines.push(this.item(entry.label, this.column === "provider" && providerIndex === this.providerIndex, current ? "●" : "", providerWidth));
+      }
+      providerIndex++;
+    }
+    const modelLines = this.visibleModels(modelWidth, rows);
+    const detailLines = this.detailViewport(detailWidth, rows);
     const selectedLabel = this.selected ? `${this.selected.provider} / ${this.selected.id}` : "No selection";
 
     const statusLine = (glyph: string, color: "success" | "warning", label: string, value: string) =>
@@ -377,7 +473,7 @@ class ModelPicker {
       statusLine("◆", "warning", "Global default", this.defaults.global ?? "none"),
       statusLine("▲", "warning", "Project default", this.defaults.project ?? "none"),
       this.theme.fg("border", `├${"─".repeat(providerWidth)}┬${"─".repeat(modelWidth)}┬${"─".repeat(detailWidth)}┤`),
-      `│${header("PROVIDERS", "provider", providerWidth, this.entries.length)}${divider}${header("MODELS", "model", modelWidth, this.models.length)}${divider}${this.fit(`  ${this.theme.fg("muted", "INSPECTOR")}`, detailWidth)}│`,
+      `│${header("PROVIDERS", "provider", providerWidth, this.entries.length)}${divider}${header("MODELS", "model", modelWidth, this.models.length)}${divider}${this.fit(`  ${this.theme.fg(this.showDetails ? "accent" : "muted", "INSPECTOR · i")}`, detailWidth)}│`,
       this.theme.fg("border", `├${"─".repeat(providerWidth)}┼${"─".repeat(modelWidth)}┼${"─".repeat(detailWidth)}┤`),
     ];
 
@@ -398,38 +494,61 @@ class ModelPicker {
 const settingsPath = (scope: SaveScope, cwd: string): string =>
   scope === "global" ? join(getAgentDir(), "settings.json") : join(cwd, CONFIG_DIR_NAME, "settings.json");
 
-const readSettingsFile = async (path: string): Promise<Record<string, unknown>> =>
-  existsSync(path) ? JSON.parse((await readFile(path, "utf-8")).replace(/^\uFEFF/, "")) : {};
+const savedModelRef = (settings: { defaultProvider?: string; defaultModel?: string }): string | undefined =>
+  settings.defaultProvider && settings.defaultModel ? `${settings.defaultProvider}/${settings.defaultModel}` : undefined;
 
-const savedModelRef = (settings: Record<string, unknown>): string | undefined =>
-  typeof settings.defaultProvider === "string" && typeof settings.defaultModel === "string"
-    ? `${settings.defaultProvider}/${settings.defaultModel}`
-    : undefined;
+const throwSettingsErrors = (manager: SettingsManager): void => {
+  const failure = manager.drainErrors()[0];
+  if (failure) throw failure.error;
+};
 
-/** Write `defaultProvider` and `defaultModel` into the global or project settings file. */
-export const saveDefaultModel = async (cwd: string, model: PickerModel, scope: SaveScope): Promise<string> => {
+type LockedSettingsStorage = {
+  withLock(scope: SaveScope, fn: (current: string | undefined) => string | undefined): void;
+};
+
+/** Pi keeps FileSettingsStorage off the package entry, but project writes still need its lock. */
+const lockedSettingsStorage = async (cwd: string): Promise<LockedSettingsStorage> => {
+  const entry = fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
+  const moduleUrl = pathToFileURL(join(dirname(entry), "core", "settings-manager.js")).href;
+  const loaded = await import(moduleUrl) as { FileSettingsStorage?: new (cwd: string, agentDir: string) => LockedSettingsStorage };
+  if (!loaded.FileSettingsStorage) throw new Error("Pi settings storage is unavailable");
+  return new loaded.FileSettingsStorage(cwd, getAgentDir());
+};
+
+/** Save the default model through Pi's locked settings storage. */
+export const saveDefaultModel = async (cwd: string, model: PickerModel, scope: SaveScope, projectTrusted: boolean): Promise<string> => {
   const path = settingsPath(scope, cwd);
-  const settings = await readSettingsFile(path);
-  settings.defaultProvider = model.provider;
-  settings.defaultModel = model.id;
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `${JSON.stringify(settings, null, 2)}\n`, "utf-8");
+  if (scope === "project") {
+    if (!projectTrusted) throw new Error("Project is not trusted; refusing to write project settings");
+    (await lockedSettingsStorage(cwd)).withLock("project", (current) => {
+      const settings = current ? JSON.parse(current.replace(/^\uFEFF/, "")) as Record<string, unknown> : {};
+      if (typeof settings !== "object" || settings === null || Array.isArray(settings)) {
+        throw new Error(`Invalid project settings in ${path}`);
+      }
+      settings.defaultProvider = model.provider;
+      settings.defaultModel = model.id;
+      return `${JSON.stringify(settings, null, 2)}\n`;
+    });
+    return path;
+  }
+  const manager = SettingsManager.create(cwd, getAgentDir(), { projectTrusted });
+  throwSettingsErrors(manager);
+  manager.setDefaultModelAndProvider(model.provider, model.id);
+  await manager.flush();
+  throwSettingsErrors(manager);
   return path;
 };
 
-const savedThinkingLevels = (settings: Record<string, unknown>): Record<string, ModelThinkingLevel> => {
-  const levels = settings.modelThinkingLevels;
-  return typeof levels === "object" && levels !== null ? (levels as Record<string, ModelThinkingLevel>) : {};
-};
-
-/** Read the configured global and project default models and per-model thinking levels for display. */
+/** Read the configured default models and per-model thinking levels for display. */
 export const loadSavedDefaults = async (cwd: string, projectTrusted: boolean): Promise<SavedDefaults> => {
-  const global = await readSettingsFile(settingsPath("global", cwd));
-  const project = projectTrusted ? await readSettingsFile(settingsPath("project", cwd)) : {};
+  const manager = SettingsManager.create(cwd, getAgentDir(), { projectTrusted });
+  throwSettingsErrors(manager);
+  const global = manager.getGlobalSettings();
+  const project = projectTrusted ? manager.getProjectSettings() : {};
   return {
     global: savedModelRef(global),
     project: savedModelRef(project),
-    thinkingLevels: { ...savedThinkingLevels(global), ...savedThinkingLevels(project) },
+    thinkingLevels: { ...(global.modelThinkingLevels ?? {}), ...(project.modelThinkingLevels ?? {}) },
   };
 };
 
@@ -487,7 +606,7 @@ export default function (pi: ExtensionAPI) {
       ctx.ui.notify("Model set, but this project is not trusted, so no project default was saved.", "warning");
       return;
     }
-    await saveDefaultModel(ctx.cwd, model, persist);
+    await saveDefaultModel(ctx.cwd, model, persist, ctx.isProjectTrusted());
     ctx.ui.notify(persist === "global" ? `Default model: ${modelRef(model)}` : `Project default model: ${modelRef(model)}`, "info");
   };
 

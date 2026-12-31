@@ -2,7 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Markdown } from "@earendil-works/pi-tui";
 import registerExtension, { colorizeInlineText } from "../src/index.ts";
-import { highlightAnsi } from "../src/color-utils.ts";
+import { highlightAnsi, visibleRgb } from "../src/color-utils.ts";
+
+const originalRenderInlineTokens = Markdown.prototype.renderInlineTokens;
 
 const theme = new Proxy(
   {},
@@ -14,6 +16,7 @@ const theme = new Proxy(
 function stubPi() {
   const commands = new Map();
   const tools = new Map();
+  const handlers = new Map();
   const api = {
     registerCommand(name, options) {
       commands.set(name, options);
@@ -21,9 +24,12 @@ function stubPi() {
     registerTool(tool) {
       tools.set(tool.name, tool);
     },
+    on(event, handler) {
+      handlers.set(event, handler);
+    },
   };
   registerExtension(api);
-  return { commands, tools };
+  return { commands, tools, handlers };
 }
 
 test("colorizeInlineText highlights hex, rgb, and hsl literals", () => {
@@ -83,7 +89,15 @@ test("user message background applied by Markdown survives a highlighted literal
   const md = new Markdown("see #ABCABC later", 0, 0, theme, style);
   const rendered = md.render(80).join("\n");
   assert.ok(rendered.startsWith(bg), "outer background prefix present");
-  assert.ok(rendered.includes(`#ABCABC\x1b[0m${fg}${bg} later`), "background and text color resume after the chip");
+  assert.ok(rendered.includes(`#ABCABC\x1b[0m${bg}${fg} later`), "background and text color resume after the chip");
+});
+
+test("a long styled line restores only current attributes per chip", () => {
+  const count = 400;
+  const text = "\x1b[31m#ABCABC \x1b[39m".repeat(count);
+  const output = colorizeInlineText(text);
+  assert.ok(output.length < text.length * 5);
+  assert.equal((output.match(/#ABCABC/g) ?? []).length, count);
 });
 
 test("check_contrast tool computes the WCAG ratio", async () => {
@@ -94,6 +108,62 @@ test("check_contrast tool computes the WCAG ratio", async () => {
   });
   assert.equal(result.details.ratio, 21);
   assert.equal(result.details.passAaaNormal, true);
+});
+
+test("check_contrast fails AA when the exact ratio is just under 4.5", async () => {
+  const { tools } = stubPi();
+  const result = await tools.get("check_contrast").execute("call-exact", {
+    foreground: "#158A00",
+    background: "#ffffff",
+  });
+  assert.equal(result.details.ratio, 4.5);
+  assert.equal(result.details.passAaNormal, false);
+});
+
+test("check_contrast composites a translucent foreground over the background", async () => {
+  const { tools } = stubPi();
+  const result = await tools.get("check_contrast").execute("call-alpha", {
+    foreground: "rgba(0, 0, 0, 0)",
+    background: "#ffffff",
+  });
+  assert.equal(result.details.ratio, 1);
+  assert.equal(result.details.passAaNormal, false);
+});
+
+test("check_contrast names the color that did not parse", async () => {
+  const { tools } = stubPi();
+  const result = await tools.get("check_contrast").execute("call-bad", {
+    foreground: "not-a-color",
+    background: "#ffffff",
+  });
+  assert.equal(result.details.error, true);
+  assert.match(result.content[0].text, /foreground/);
+  assert.match(result.content[0].text, /not-a-color/);
+});
+
+test("preview_colors reports colors it could not parse", async () => {
+  const { tools } = stubPi();
+  const result = await tools.get("preview_colors").execute("call-unknown", {
+    colors: [{ color: "#ffffff" }, { color: "not-a-color" }],
+  });
+  assert.equal(result.details.count, 1);
+  assert.match(result.content[0].text, /Unrecognized: not-a-color/);
+});
+
+test("inline rgba literals are highlighted with the composited color", () => {
+  const output = colorizeInlineText("fade rgba(0, 0, 0, 0.5)");
+  const shown = visibleRgb({ r: 0, g: 0, b: 0, a: 0.5 });
+  assert.ok(output.includes(highlightAnsi("rgba(0, 0, 0, 0.5)", shown)));
+});
+
+test("session shutdown restores the Markdown renderer", () => {
+  const { handlers } = stubPi();
+  assert.notEqual(Markdown.prototype.renderInlineTokens, originalRenderInlineTokens);
+  handlers.get("session_shutdown")();
+  assert.equal(Markdown.prototype.renderInlineTokens, originalRenderInlineTokens);
+  const rendered = new Markdown("Color #123123", 0, 0, theme).render(80).join("\n");
+  assert.equal(rendered.includes(highlightAnsi("#123123", { r: 18, g: 49, b: 35 })), false);
+  stubPi();
 });
 
 test("preview_colors tool renders a preset palette", async () => {

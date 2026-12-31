@@ -29,8 +29,12 @@ export async function listRecentSessions(
   cwd: string,
   currentId: string,
   signal: AbortSignal,
+  onProgress?: (sessions: RecentSession[]) => void,
 ): Promise<RecentSession[]> {
   // Use only Pi's per-directory store, not listAll() or a custom shared store.
-  const sessions = await SessionManager.list(cwd, undefined, undefined, signal);
+  // Partial lists are already newest-first, so named sessions can appear before the scan finishes.
+  const sessions = await SessionManager.list(cwd, undefined, (_loaded, _total, partial) => {
+    if (partial) onProgress?.(selectRecentSessions(partial, cwd, currentId));
+  }, signal);
   return selectRecentSessions(sessions, cwd, currentId);
 }

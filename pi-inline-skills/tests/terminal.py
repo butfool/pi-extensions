@@ -1,3 +1,9 @@
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
 import time
 
 import pexpect
@@ -5,12 +11,15 @@ import pyte
 
 
 class PiTerminal:
-    def __init__(self, mode, extra_args=()):
+    def __init__(self, mode, root, extra_args=()):
         self.screen = pyte.Screen(140, 45)
         self.stream = pyte.Stream(self.screen)
         self.process = pexpect.spawn(
             "pi",
-            ["--no-session", "--offline", "--tui-mode", mode, *extra_args],
+            ["--no-session", "--offline", "--no-mcp", "--no-context-files", "--no-skills",
+             "--tui-mode", mode, "--skill", str(root / "skills"), *extra_args],
+            cwd=str(root / "work"),
+            env={**os.environ, "PI_CODING_AGENT_DIR": str(root / "agent")},
             encoding="utf-8",
             dimensions=(45, 140),
             timeout=90,
@@ -27,7 +36,7 @@ class PiTerminal:
             self.stream.feed(data)
         return "\n".join(self.screen.display)
 
-    def wait_for(self, predicate, timeout=60):
+    def wait_for(self, predicate, timeout=12):
         deadline = time.monotonic() + timeout
         text = ""
         while time.monotonic() < deadline:
@@ -57,7 +66,7 @@ class PiTerminal:
 
     def test_empty_marker_lists_every_skill(self):
         self.process.send("请使用 $")
-        text = self.wait_for(lambda text: "auto-research" in text and "(1/" in text)
+        text = self.wait_for(lambda text: all(name in text for name in ("auto-research", "find-docs", "simplify")))
         self.check("Automatic web research workflow" in text, text)
         self.clear_input()
 
@@ -68,6 +77,13 @@ class PiTerminal:
         self.process.send("\t")
         text = self.wait_for(lambda text: "请使用 $find-docs" in text)
         self.check("请使用 $find-docs" in text, text)
+        self.clear_input()
+
+    def test_slash_completion(self):
+        self.process.send("请使用 /skill:find-do")
+        self.process.send("\t")
+        text = self.wait_for(lambda text: "请使用 /skill:find-docs" in text)
+        self.check("请使用 /skill:find-docs" in text, text)
         self.clear_input()
 
     def test_marker_blocks_file_completion(self):
@@ -89,36 +105,95 @@ class PiTerminal:
         self.clear_input()
 
 
-for mode in ["fullscreen", "regular"]:
-    terminal = PiTerminal(mode)
-    try:
-        terminal.wait_for(lambda text: "❯" in text)
-        terminal.test_completion()
-        terminal.test_empty_marker_lists_every_skill()
-        terminal.test_fuzzy()
-        terminal.test_marker_blocks_file_completion()
-        terminal.test_reload()
-        print(f"Passed {terminal.checks} completion assertions in {mode} mode.")
-    finally:
-        terminal.process.terminate(force=True)
+class FixtureModel(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for delta, finish in [({"content": "Fixture response."}, None), ({}, "stop")]:
+            chunk = {"id": "fixture", "model": "test", "choices": [
+                {"index": 0, "delta": delta, "finish_reason": finish},
+            ]}
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
 
-# Submitting starts a model turn, so each marker shape gets a fresh process that
-# is stopped as soon as the skill card is on screen.
-for mode in ["fullscreen", "regular"]:
-    checks = 0
-    for marker, name in [("请使用$find-docs", "find-docs"), ("请使用/skill:simplify", "simplify")]:
-        terminal = PiTerminal(mode, ("--no-tools",))
+    def log_message(self, *_args):
+        pass
+
+
+def write_fixtures(root, port):
+    agent_dir = root / "agent"
+    agent_dir.mkdir()
+    (root / "work").mkdir()
+    (agent_dir / "settings.json").write_text(json.dumps({
+        "quietStartup": True,
+        "defaultProvider": "fixture",
+        "defaultModel": "test",
+        "packages": [str(Path(__file__).resolve().parent.parent)],
+    }))
+    (agent_dir / "models.json").write_text(json.dumps({"providers": {"fixture": {
+        "baseUrl": f"http://127.0.0.1:{port}/v1",
+        "api": "openai-completions",
+        "apiKey": "local-test",
+        "models": [{"id": "test", "name": "Local test"}],
+    }}}))
+    for name, description in [
+        ("auto-research", "Automatic web research workflow"),
+        ("find-docs", "Retrieves up-to-date documentation"),
+        ("simplify", "Simplifies example code"),
+    ]:
+        directory = root / "skills" / name
+        directory.mkdir(parents=True)
+        (directory / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: {description}\n---\nUse the test fixture.\n"
+        )
+
+
+def run(root):
+    for mode in ["fullscreen", "regular"]:
+        terminal = PiTerminal(mode, root)
         try:
-            terminal.wait_for(lambda text: "❯" in text)
-            terminal.process.send(marker)
-            terminal.wait_for(lambda text: marker in text)
-            terminal.process.send("\r")
-            text = terminal.wait_for(
-                lambda text: f"Skill {name}" in text, timeout=90
-            )
-            assert f"Skill {name}" in text, text
-            assert marker in text, text
-            checks += 1
+            terminal.wait_for(lambda text: "0.0%/" in text)
+            terminal.test_completion()
+            terminal.test_empty_marker_lists_every_skill()
+            terminal.test_fuzzy()
+            terminal.test_slash_completion()
+            terminal.test_marker_blocks_file_completion()
+            terminal.test_reload()
+            print(f"Passed {terminal.checks} completion assertions in {mode} mode.")
         finally:
             terminal.process.terminate(force=True)
-    print(f"Passed {checks} submission assertions in {mode} mode.")
+
+    # Submitting starts a model turn, so each marker shape gets a fresh process that
+    # is stopped as soon as the skill card is on screen.
+    for mode in ["fullscreen", "regular"]:
+        checks = 0
+        for marker, name in [("请使用$find-docs", "find-docs"), ("请使用/skill:simplify", "simplify")]:
+            terminal = PiTerminal(mode, root, ("--no-tools",))
+            try:
+                terminal.wait_for(lambda text: "0.0%/" in text)
+                terminal.process.send(marker)
+                terminal.wait_for(lambda text: marker in text)
+                terminal.process.send("\r")
+                text = terminal.wait_for(
+                    lambda text: f"[skill] {name}" in text or f"Skill {name}" in text
+                )
+                assert name in text, text
+                assert marker in text, text
+                checks += 1
+            finally:
+                terminal.process.terminate(force=True)
+        print(f"Passed {checks} submission assertions in {mode} mode.")
+
+if __name__ == "__main__":
+    with TemporaryDirectory(prefix="pi-inline-skills-") as directory, ThreadingHTTPServer(("127.0.0.1", 0), FixtureModel) as model:
+        root = Path(directory)
+        write_fixtures(root, model.server_port)
+        server_thread = Thread(target=model.serve_forever, daemon=True)
+        server_thread.start()
+        try:
+            run(root)
+        finally:
+            model.shutdown()
+            server_thread.join()

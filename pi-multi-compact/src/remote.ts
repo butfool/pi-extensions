@@ -69,11 +69,12 @@ function isCompactionItem(item: Item): item is CompactionItem {
 		typeof item.encrypted_content === "string" && item.encrypted_content.length > 0;
 }
 
-function remoteItems(entry: CompactionEntry | null | undefined, route: string): Item[] | undefined {
+function remoteItems(entry: CompactionEntry | null | undefined, route: string, blockImages: boolean): Item[] | undefined {
 	const details = entry?.details;
 	if (!isMultiCompactDetails(details) || details.multiCompact.method !== "remote") return undefined;
 	const remote = details.multiCompact.remote;
 	if ((remote?.route ?? "openai-codex") !== route) return undefined;
+	if (blockImages && remote?.imagesBlocked !== true) return undefined;
 	const items = remote?.items;
 	if (!isItemList(items) || !items.some(isCompactionItem)) return undefined;
 	return items;
@@ -82,13 +83,14 @@ function remoteItems(entry: CompactionEntry | null | undefined, route: string): 
 export function replayRemoteCompaction(
 	payload: unknown,
 	ctx: Pick<ExtensionContext, "model" | "sessionManager">,
+	blockImages: boolean,
 ): Item | undefined {
 	const target = remoteTarget(ctx.model);
 	if (!target || !isRecord(payload) || payload.model !== target.model.id || !isItemList(payload.input)) return;
 	const input = payload.input;
 	const [entry] = ctx.sessionManager.buildContextEntries();
 	if (entry?.type !== "compaction") return;
-	const items = remoteItems(entry, target.route);
+	const items = remoteItems(entry, target.route, blockImages);
 	if (!items) return;
 
 	const summary = convertToLlm(sessionEntryToContextMessages(entry)).find((message) => message.role === "user");
@@ -232,6 +234,7 @@ export async function buildRemoteCompaction(
 	ctx: Pick<ExtensionContext, "getSystemPrompt" | "model" | "modelRegistry">,
 	shakeConfig: ShakeConfig,
 	signal: AbortSignal,
+	blockImages: boolean,
 ): Promise<CompactionResult<MultiCompactDetails>> {
 	const target = remoteTarget(ctx.model);
 	if (!target) throw new Error("requires a Codex subscription model via OpenAI or Magpie");
@@ -239,8 +242,17 @@ export async function buildRemoteCompaction(
 	if (preparation.isSplitTurn) throw new Error("requires a compaction boundary between user turns");
 	signal.throwIfAborted();
 
-	const previous = remoteItems(previousEntry, route);
+	const previous = remoteItems(previousEntry, route, blockImages);
 	const messages = convertToLlm(preparation.messagesToSummarize);
+	if (blockImages) {
+		for (const [index, message] of messages.entries()) {
+			if ((message.role !== "user" && message.role !== "toolResult") || !Array.isArray(message.content)) continue;
+			const content = message.content.map(block => block.type === "image"
+				? { type: "text" as const, text: "Image reading is disabled." }
+				: block);
+			messages[index] = { ...message, content };
+		}
+	}
 	const previousText = previous ? undefined : preparation.previousSummary;
 	if (previousText) {
 		messages.unshift({ role: "user", content: previousText, timestamp: 0 });
@@ -267,7 +279,7 @@ export async function buildRemoteCompaction(
 			multiCompact: {
 				method: "remote",
 				model: `${model.provider}/${model.id}`,
-				remote: { items: result.items, route },
+				remote: { items: result.items, route, ...(blockImages ? { imagesBlocked: true } : {}) },
 			},
 		},
 	};

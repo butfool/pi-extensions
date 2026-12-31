@@ -23,17 +23,3 @@ export function resolveConfiguredModel(
 	if (!model) throw new Error(`${label} model ${trimmed} was not found in the model registry`);
 	return model;
 }
-
-export async function resolveModelAuth(
-	ctx: Pick<ExtensionContext, "modelRegistry">,
-	model: ChatModel,
-	label: string,
-): Promise<{ apiKey: string | undefined; headers: Record<string, string> | undefined; env: Record<string, string> | undefined }> {
-	const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
-	if (!auth.ok) throw new Error(`No credentials for ${label} model ${model.provider}/${model.id}: ${auth.error}`);
-	return {
-		apiKey: auth.apiKey,
-		headers: auth.headers as Record<string, string> | undefined,
-		env: auth.env,
-	};
-}

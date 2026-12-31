@@ -11,9 +11,8 @@ Invoke Pi skills anywhere in a prompt with `$name` or `/skill:name`.
 ## 工作方式
 
 - 扫描整条消息里的 `$name` 与 `/skill:name`，名字必须与已加载技能完全一致才展开。
-- 每个技能以自己的上下文消息到达模型，格式与 Pi 为 `/skill:name` 生成的完全一致：`<skill name location>References are relative to <技能目录> ... </skill>`。
-- 用户消息保持输入时的样子，只把技能说明插在它之前，不重写原文。
-- 在 TUI 中每个技能显示为一张可折叠的技能卡片，与 Pi 内建的表现相同。
+- 技能说明以 Pi 原生 `<skill>` 块随用户文本一起提交。流式期间发送也只排入一条消息，模型会同时收到说明和问题。
+- 若消息以 `/skill:name` 开头，交给 Pi 或 `pi-skill-arguments` 处理该命令，其余技能块随同发送。同一技能只加载一次。
 
 ## 安装
 
@@ -23,11 +22,10 @@ pi install npm:@butcool/pi-inline-skills
 
 ## 使用
 
-- 在输入框任意位置输入 `$` 或 `/skill:`，候选列表会列出当前会话已发现的技能：个人技能、项目技能、包中技能都在内。
+- 在标记处按 `Tab` 查看当前会话的技能。行首或空白后的 `$` 也会自动触发补全。
 - 继续输入做模糊筛选：`$docs` 命中 `find-docs`，`$open` 命中 `iwhale-open-api`。
 - `Tab` 或 `Enter` 插入技能名，之后继续编辑或发送。
 - 候选列表里不会出现文件路径补全；在技能标记内按 `Tab` 也不会落到路径补全。
-- 一条消息可以引用多个技能，每个技能各自一张卡片。
 - 同一技能在一句里写多次只加载一次。
 
 ## 边界规则

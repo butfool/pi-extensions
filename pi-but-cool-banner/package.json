@@ -1,6 +1,6 @@
 {
   "name": "@butcool/pi-but-cool-banner",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "An animated But.Cool wordmark and project-local session history for Pi",
   "type": "module",
   "license": "MIT",

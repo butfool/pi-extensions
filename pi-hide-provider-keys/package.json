@@ -1,6 +1,6 @@
 {
   "name": "@butcool/pi-hide-provider-keys",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Hide direct OpenAI and MiniMax API providers from Pi by removing their API keys from the process environment",
   "type": "module",
   "license": "MIT",
@@ -42,7 +42,8 @@
     "typescript": "^7.0.2"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.mjs"
   },
   "engines": {
     "node": ">=22"

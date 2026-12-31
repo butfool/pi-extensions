@@ -27,7 +27,8 @@ function isTitleRenamerState(value: unknown): value is TitleRenamerState {
 	return (
 		typeof state.autoRenamed === "boolean" &&
 		typeof state.triggeredAt === "string" &&
-		typeof state.manual === "boolean"
+		typeof state.manual === "boolean" &&
+		(state.title === undefined || typeof state.title === "string")
 	);
 }
 
@@ -75,7 +76,7 @@ export function hasAutoRenamed(entries: readonly CustomEntry[]): boolean {
 		if (entry.data.reset) {
 			return false;
 		}
-		if (entry.data.autoRenamed) {
+		if (entry.data.autoRenamed && entry.data.title) {
 			return true;
 		}
 	}
@@ -95,7 +96,8 @@ export function blocksAutoRename(entries: readonly CustomEntry[]): boolean {
 		if (entry.data.reset) {
 			return false;
 		}
-		if (entry.data.autoRenamed || (entry.data.manual && !!entry.data.title)) {
+		// Older releases wrote a title-less claim before a request completed.
+		if (entry.data.title && (entry.data.autoRenamed || entry.data.manual)) {
 			return true;
 		}
 	}

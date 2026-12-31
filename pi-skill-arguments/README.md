@@ -12,15 +12,15 @@ Pi reads `disable-model-invocation` from a skill frontmatter, but it ignores `ar
 ❯ /skill:fix-issue [issue-number] [branch]
 ```
 
-提示是编辑器里的普通文本，光标停在提示前面：
+提示显示在补全后的光标位置，输入框只保存命令和实际键入的内容。
 
 | 操作 | 结果 |
 |---|---|
 | 输入任意字符 | 提示消失，字符落在光标处 |
 | `Backspace` | 提示整块删除，命令保留 |
 | 删除命令（`ctrl+w`、`ctrl+u`、`delete` 等） | 提示跟着命令一起消失，不留孤儿文本 |
-| `Enter` 发送 | 发送前剥离提示，模型看不到提示 |
-| 在提示之外编辑文本 | 交给用户处理，发送前仍会剥离残留提示 |
+| `Enter` 发送 | 发送编辑器中的命令和参数 |
+| 移动光标或在其他位置编辑 | 隐藏提示，保留光标位置和实际输入 |
 
 `pi-inline-skills` 的 `$name` 内联写法同样生效：
 
@@ -30,7 +30,7 @@ Pi reads `disable-model-invocation` from a skill frontmatter, but it ignores `ar
 
 补全列表本身只显示纯命令名，提示不会挤占命令描述。
 
-Pi 的编辑器没有占位符（ghost text）能力，所以提示以普通文本插入，用户一开始输入就移除。技能文件在每次选中命令时重新读取，改掉 `argument-hint` 后立即生效，无需 `/reload`。技能目录被删掉后，其命令不再产生提示，展开也交回 Pi。
+选中技能命令时读取该技能文件，修改 `argument-hint` 后再次补全即可看到新提示。技能目录被删掉后，其命令不再产生提示，展开交回 Pi。
 
 ## `arguments` 与占位符
 

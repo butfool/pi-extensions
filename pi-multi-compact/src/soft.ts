@@ -1,7 +1,7 @@
 import type { CompactionResult, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { compact } from "@earendil-works/pi-coding-agent";
 import type { SoftConfig } from "./types.ts";
-import { resolveConfiguredModel, resolveModelAuth } from "./models.ts";
+import { resolveConfiguredModel } from "./models.ts";
 
 type CompactionPreparation = Parameters<typeof compact>[0];
 
@@ -14,18 +14,17 @@ export async function buildSoftCompaction(
 	signal: AbortSignal,
 ): Promise<CompactionResult> {
 	const model = resolveConfiguredModel(ctx, config.model, "soft");
-	const auth = await resolveModelAuth(ctx, model, "soft");
 	const result = await compact(
 		preparation,
 		model,
-		auth.apiKey,
-		auth.headers,
+		undefined,
+		undefined,
 		focus,
 		signal,
 		ctx.thinkingLevel,
-		undefined,
-		auth.env,
+		(requestModel, context, options) => ctx.modelRegistry.streamSimple(requestModel, context, options),
 	);
+	signal.throwIfAborted();
 	if (!result.summary.trim()) throw new Error("soft compaction produced an empty summary");
 	const previousDetails =
 		result.details && typeof result.details === "object" ? (result.details as Record<string, unknown>) : {};

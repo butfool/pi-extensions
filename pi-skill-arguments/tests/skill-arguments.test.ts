@@ -2,15 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
 	buildSkillBlock,
-	containsSkillMarker,
-	dimHintInLine,
 	expandSkillInvocation,
-	hintForAutocompleteItem,
-	insertHintAtCursor,
-	markerForCommandValue,
-	removeText,
+	parseSkillInvocation,
+	skillNameFromCommandValue,
 	splitArguments,
-	stripHintsFromText,
 	substituteSkillArguments,
 	type SkillArgumentMetadata,
 } from "../src/skill-arguments.ts";
@@ -110,8 +105,8 @@ describe("substituteSkillArguments", () => {
 
 	it("expands a named argument without value to an empty string", () => {
 		const result = substituteSkillArguments("branch=[$branch]", "42", ["issue", "branch"]);
-		assert.equal(result?.body, "branch=[]");
-		assert.equal(result?.receivedArgument, true);
+		assert.equal(result?.body, "branch=[]\n\nARGUMENTS: 42");
+		assert.equal(result?.receivedArgument, false);
 	});
 
 	it("does not intercept a body whose only placeholder name is undeclared", () => {
@@ -192,143 +187,28 @@ describe("expandSkillInvocation", () => {
 	});
 });
 
-describe("hintForAutocompleteItem", () => {
-	const skills = new Map<string, SkillArgumentMetadata>([
-		["demo", metadata({ argumentHint: "[issue-number]" })],
-		["plain", metadata()],
-	]);
-
-	it("returns the hint of a skill command", () => {
-		assert.equal(hintForAutocompleteItem({ value: "skill:demo" }, skills), "[issue-number]");
+describe("skill commands and argument boundaries", () => {
+	it("recognizes ordinary and inline skill completion items", () => {
+		assert.equal(skillNameFromCommandValue("skill:demo"), "demo");
+		assert.equal(skillNameFromCommandValue("/skill:demo"), "demo");
+		assert.equal(skillNameFromCommandValue("$demo"), "demo");
+		assert.equal(skillNameFromCommandValue("settings"), undefined);
 	});
 
-	it("returns the hint of an inline skill marker", () => {
-		assert.equal(hintForAutocompleteItem({ value: "/skill:demo" }, skills), "[issue-number]");
-		assert.equal(hintForAutocompleteItem({ value: "$demo" }, skills), "[issue-number]");
+	it("preserves variable names sharing a placeholder prefix", () => {
+		assert.equal(substituteSkillArguments("$ARGUMENTS_FILE $123Suffix", "42", []), null);
 	});
 
-	it("returns undefined for a skill without hint", () => {
-		assert.equal(hintForAutocompleteItem({ value: "skill:plain" }, skills), undefined);
+	it("includes arguments when a named placeholder did not consume them", () => {
+		assert.deepEqual(substituteSkillArguments("Branch: $branch", "42", ["issue", "branch"]), {
+			body: "Branch: \n\nARGUMENTS: 42",
+			receivedArgument: false,
+		});
 	});
 
-	it("returns undefined for another command", () => {
-		assert.equal(hintForAutocompleteItem({ value: "settings" }, skills), undefined);
-	});
-});
-
-describe("insertHintAtCursor", () => {
-	it("inserts the hint at the cursor and keeps the cursor in front of it", () => {
-		const state = insertHintAtCursor(
-			{ lines: ["/skill:demo "], cursorLine: 0, cursorCol: 12 },
-			"[issue-number]",
-		);
-
-		assert.deepEqual(state.lines, ["/skill:demo [issue-number]"]);
-		assert.equal(state.cursorCol, 12);
-	});
-
-	it("keeps the text behind the cursor", () => {
-		const state = insertHintAtCursor(
-			{ lines: ["/skill:demo tail"], cursorLine: 0, cursorCol: 12 },
-			"[issue-number]",
-		);
-
-		assert.deepEqual(state.lines, ["/skill:demo [issue-number]tail"]);
-	});
-
-	it("keeps a hint that already stands at the cursor", () => {
-		const state = { lines: ["/skill:demo [issue-number]"], cursorLine: 0, cursorCol: 12 };
-		assert.equal(insertHintAtCursor(state, "[issue-number]"), state);
-	});
-});
-
-describe("dimHintInLine", () => {
-	const dim = (text: string) => `<dim>${text}</dim>`;
-
-	it("dims the hint the line carries in one piece", () => {
-		assert.equal(
-			dimHintInLine("/skill:demo [issue-number]", "[issue-number]", dim),
-			"/skill:demo <dim>[issue-number]</dim>",
-		);
-	});
-
-	it("dims the rest of the hint when the cursor splits its first character", () => {
-		assert.equal(
-			dimHintInLine("/skill:demo \x1b[7m[\x1b[0missue-number]", "[issue-number]", dim),
-			"/skill:demo \x1b[7m[\x1b[0m<dim>issue-number]</dim>",
-		);
-	});
-
-	it("keeps a line without the hint", () => {
-		assert.equal(dimHintInLine("/skill:demo", "[issue-number]", dim), "/skill:demo");
-	});
-});
-
-describe("stripHintsFromText", () => {
-	const skills = new Map<string, SkillArgumentMetadata>([
-		["demo", metadata({ argumentHint: "[issue-number]" })],
-		["plain", metadata()],
-	]);
-
-	it("removes the hint after a skill command", () => {
-		assert.equal(stripHintsFromText("/skill:demo [issue-number] rest", skills), "/skill:demo  rest");
-	});
-
-	it("removes the hint after an inline skill marker", () => {
-		assert.equal(stripHintsFromText("$demo [issue-number] rest", skills), "$demo  rest");
-	});
-
-	it("keeps a hint that does not follow a skill marker", () => {
-		assert.equal(stripHintsFromText("plain [issue-number] text", skills), "plain [issue-number] text");
-	});
-
-	it("keeps a skill without hint untouched", () => {
-		assert.equal(stripHintsFromText("/skill:plain args", skills), "/skill:plain args");
-	});
-});
-
-describe("markerForCommandValue", () => {
-	it("maps a skill command to its text form", () => {
-		assert.equal(markerForCommandValue("skill:demo"), "/skill:demo");
-		assert.equal(markerForCommandValue("/skill:demo"), "/skill:demo");
-		assert.equal(markerForCommandValue("$demo"), "$demo");
-		assert.equal(markerForCommandValue("settings"), undefined);
-	});
-});
-
-describe("removeText", () => {
-	it("removes every occurrence", () => {
-		assert.equal(removeText("a [x] b [x]", "[x]"), "a  b ");
-	});
-
-	it("keeps the text when there is nothing to remove", () => {
-		assert.equal(removeText("plain", "[x]"), "plain");
-	});
-});
-
-describe("containsSkillMarker", () => {
-	const skills = new Map<string, SkillArgumentMetadata>([
-		["demo", metadata({ argumentHint: "[issue-number]" })],
-		["demo-extra", metadata()],
-	]);
-
-	it("detects a skill command", () => {
-		assert.equal(containsSkillMarker("/skill:demo args", skills), true);
-	});
-
-	it("detects an inline skill marker", () => {
-		assert.equal(containsSkillMarker("use $demo now", skills), true);
-	});
-
-	it("does not detect a longer skill name", () => {
-		assert.equal(containsSkillMarker("use $demo-extra now", skills), true);
-	});
-
-	it("does not detect a name prefix", () => {
-		assert.equal(containsSkillMarker("use $demoted now", skills), false);
-	});
-
-	it("does not detect unrelated text", () => {
-		assert.equal(containsSkillMarker("costs $9.99 today", skills), false);
+	it("parses a leading skill with tab or line breaks in its arguments", () => {
+		assert.deepEqual(parseSkillInvocation("/skill:demo\t42\n dev"), {
+			skillName: "demo", rawArguments: "42\n dev",
+		});
 	});
 });

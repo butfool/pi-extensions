@@ -33,7 +33,7 @@ ANSI = re.compile(
     r"|\x1b[()][A-Za-z0-9]"
     r"|\x1b[=>]"
 )
-RESUME_LINE = re.compile(r"To resume this session: (pi .*)")
+RESUME_LINE = re.compile(r"To resume this session:[ \t]*(?:\r?\n)?(pi [^\r\n]*)")
 PROVIDER_RETRY_LIMIT = 3
 
 

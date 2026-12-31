@@ -29,9 +29,10 @@ Across 36 real UI screenshots, the stored images dropped from 19.50 MB to 2.35 M
 
 - Covers both entry points: images inside any tool result (`read`, MCP tools, `image()` in codemode) and images attached to a prompt (TUI paste, `@file`, RPC).
 - Fits images into 1536×2048 and tries WebP quality 82, 74, 66, 58, then 50 until the base64 payload is at most 120 KiB.
-- Passes images through byte for byte when they are inside the box and at most 30 KiB.
-- Adds the original dimensions and the coordinate multiplier to scaled tool-result images, so a click on the compressed image can be mapped back to the source.
+- Passes images through byte for byte when they are inside the box and at most 30 KiB. Compressed animations keep their frames and timing.
+- Adds the original dimensions and the coordinate multiplier to scaled tool-result images, so a click on the compressed image can be mapped back to the source. Dimensions are measured after EXIF orientation, which is the size the compressed image actually shows.
 - Rewrites the `read` tool's `Read image file [image/png]` line to the format actually sent.
+- Returns `structuredContent` together with rewritten tool content, and compresses image blocks inside it, so codemode scripts still receive the image instead of losing the structured result.
 - Throws when an image cannot be brought under the cap, so the failure shows up in Pi's extension errors.
 
 ## Quick start
@@ -113,15 +114,15 @@ Two hooks cover the paths images take:
 
 | Hook | Covered images | What it does |
 |---|---|---|
-| `tool_result` | anything a tool returns: `read`, MCP tools, `image()` in codemode | Re-encodes image blocks, appends the dimension caption to scaled images, rewrites the `Read image file [...]` line |
+| `tool_result` | anything a tool returns: `read`, MCP tools, `image()` in codemode | Re-encodes image blocks in `content` and in `structuredContent`, appends the dimension caption to scaled images, rewrites the `Read image file [...]` line, and returns `structuredContent` so Pi does not drop it |
 | `input` | images attached to a prompt: TUI paste, `@file` arguments, RPC calls | Re-encodes image blocks and returns `transform`; the prompt text is left alone |
 
 Per image:
 
 - Already WebP, inside the box, and at most 120 KiB: left untouched.
 - Inside the box and at most 30 KiB: left untouched.
-- Otherwise: scaled into the box and encoded through the quality ladder; when every quality overflows, the dimensions shrink by 25% and the ladder runs again.
-- When the output is smaller than the original, a text block follows the image: `[Image: original WxH, displayed at WxH. Multiply coordinates by N to map to original image.]`
+- Otherwise: rotated for EXIF orientation, scaled into the box, and encoded through the quality ladder; when every quality overflows, the dimensions shrink by 25% and the ladder runs again. Each target size is rotated and resized once, and the quality attempts reuse that pipeline.
+- When the output is smaller than the oriented original, a text block follows the image: `[Image: original WxH, displayed at WxH. Multiply coordinates by N to map to original image.]`
 
 A compression failure throws. Pi logs the error against the extension and keeps the original image, so the request still goes out with the oversized payload.
 
@@ -163,7 +164,7 @@ npm run typecheck --workspace pi-image-compress
 npm test --workspace pi-image-compress
 ```
 
-`npm test --workspace pi-image-compress` runs `tests/compress.test.mjs` through `node --test`, which loads `index.ts` with Node's built-in type stripping. Six cases cover the exported `compressImage` and both hooks: a 2400×1600 PNG becomes a capped WebP scaled to 1536×1024, a small PNG passes through, the `tool_result` hook rewrites the image, the caption, and the format line, results without images are ignored, and the `input` hook returns `transform` for a large image and `continue` for a small one.
+`npm test --workspace pi-image-compress` runs `tests/compress.test.mjs` through `node --test`, which loads `index.ts` with Node's built-in type stripping. Nine cases cover the exported `compressImage` and both hooks: a 2400×1600 PNG becomes a capped WebP scaled to 1536×1024, a small PNG passes through, the `tool_result` hook rewrites the image, the caption, and the format line, results without images are ignored, the `input` hook returns `transform` for a large image and `continue` for a small one, EXIF orientations 5 through 8 use the displayed size, and `structuredContent` is preserved and recompressed for codemode.
 
 ### Release
 

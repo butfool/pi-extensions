@@ -12,11 +12,11 @@ Idle is tracked from the last agent activity (`before_agent_start`, `agent_settl
 4. The branch holds at least 4 message entries.
 5. The last message-bearing branch entry is not already a `recap` entry, so reopening a session that ended with a recap does not fire another one.
 
-A recap uses only the active branch context, including the compaction summary. The transcript sent to the model keeps user and assistant text, tool names with arguments truncated to 200 characters, and pairs each tool result with its call to record `returned` / `tool error` without copying result content. Bash calls additionally carry a recorded exit code when available and up to three `N passed/failed/skipped` counts from the end of the output, treated as hints rather than verdicts.
+A recap uses only the active branch context, including the compaction summary. Before the session is converted to LLM messages, `!` shell output is removed, so the command and its exit status can be summarized without sending the command output. The transcript sent to the model keeps user and assistant text, each message truncated to 2000 characters, tool names with arguments truncated to 200 characters, and pairs each tool result with its call to record `returned` / `tool error` without copying result content. Bash tool calls additionally carry a recorded exit code when available and up to three `N passed/failed/skipped` counts from the end of the output, treated as hints rather than verdicts. The conversation is capped at 24000 characters, keeping the most recent tail.
 
-The prompt asks for one plain-text paragraph of one or two sentences under 40 words, in the language of the user's most recent message: what is being worked on, then the current state or next step. The card sits on the `customMessageBg` background with one row of vertical padding: an `accent` bold `Recap` label and the generation date and time in `dim`, a blank row, then the summary in `customMessageText`. The collapsed view wraps the paragraph to terminal width (or truncates each line when `wrap` is `false`), capped at five rows; the expanded view renders it as Markdown. The summary and its timestamp are stored as a `recap` entry via `pi.appendEntry`.
+The prompt asks for one plain-text paragraph of one or two sentences under 40 words, in the language of the user's most recent message: what is being worked on, then the current state or next step. The stored summary is collapsed to one paragraph and capped at 400 characters. The card sits on the `customMessageBg` background with one row of vertical padding: an `accent` bold `Recap` label and the generation date and time in `dim`, a blank row, then the summary in `customMessageText`. The collapsed view wraps the paragraph to terminal width (or truncates each line when `wrap` is `false`), capped at five visible rows; the expanded view renders it as Markdown. The summary and its timestamp are stored as a `recap` entry via `pi.appendEntry`.
 
-Generation runs through `ctx.modelRegistry.streamSimple` with `reasoning: "low"` and `cacheRetention: "none"`. An in-flight request is aborted when a new agent run starts or the session shuts down. The cost is recorded with `pi.appendUsage` under the `recap` kind.
+Generation runs through `ctx.modelRegistry.streamSimple` with `reasoning: "low"` and `cacheRetention: "none"`. An in-flight request is aborted when a new agent run starts, the session shuts down, or the user navigates the session tree with `/tree`. A finished summary is discarded if the session leaf changed while it was generating. `/recap` replaces an automatic recap that is already running; an automatic recap does not start, and does not abort, while a manual recap is in flight. The cost is recorded with `pi.appendUsage` under the `recap` kind.
 
 ## Commands
 
@@ -58,7 +58,10 @@ Or add the directory to `packages` in `~/.pi/agent/settings.json`.
 ```bash
 npm install
 npm run typecheck
+npm test
 ```
+
+`npm test` runs `tests/recap.test.mjs` through `node --test`, which loads `src/index.ts` with Node's built-in type stripping.
 
 ## License
 

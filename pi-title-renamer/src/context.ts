@@ -51,6 +51,8 @@ const TITLE_ANCHOR_MAX_CHARS = 400;
 const TITLE_CONTEXT_MAX_CHARS = 2000;
 const TITLE_CONTROL_PATTERN = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u0080-\u009F]/g;
 const TITLE_WORD = /[\p{L}\p{N}]+/gu;
+const EAST_ASIAN_TEXT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const wordSegmenter = new Intl.Segmenter(undefined, { granularity: "word" });
 const SKILL_BLOCK_PATTERN = /<skill\b[^>]*>[\s\S]*?<\/skill>\s*/gi;
 const ATTACHMENT_PLACEHOLDER = /<(?:IMG|VID)\s+id="\d+"[^>]*\/>|\$\$(?:IMG|VID)\d+\$\$|\[(?:Image|Video) #\d+[^\]]*\]/g;
 
@@ -287,7 +289,16 @@ export function assistantReplySnapshot(
 		return { text: "", thinking: "", words: 0, usable: false };
 	}
 	const { text, thinking } = extractAssistantContent(record.content);
-	const words = `${thinking} ${text}`.trim().match(/\S+/g)?.length ?? 0;
+	const reply = `${thinking} ${text}`;
+	let words = 0;
+	if (EAST_ASIAN_TEXT.test(reply)) {
+		for (const segment of wordSegmenter.segment(reply)) {
+			if (segment.isWordLike) words++;
+			if (words >= DEFERRED_TITLE_MIN_WORDS) break;
+		}
+	} else {
+		words = reply.match(/\S+/g)?.length ?? 0;
+	}
 	return { text, thinking, words, usable: true };
 }
 
@@ -335,8 +346,9 @@ export function collectUserMessages(
 	const messages: string[] = [];
 	const startIndex = getStartIndex(branch, options);
 
-	for (const entry of branch.slice(startIndex)) {
-		if (entry.type !== "message" || entry.message?.role !== "user") {
+	for (let index = startIndex; index < branch.length; index++) {
+		const entry = branch[index];
+		if (entry?.type !== "message" || entry.message?.role !== "user") {
 			continue;
 		}
 
@@ -363,14 +375,13 @@ function titleTurnFromEntry(entry: MessageEntry): TitleTurn | undefined {
 		return text ? { role: "user", text } : undefined;
 	}
 	if (entry.message.role === "assistant") {
-		const snapshot = assistantReplySnapshot(entry.message);
-		if (!snapshot?.usable || (!snapshot.text && !snapshot.thinking)) {
-			return undefined;
-		}
+		if (entry.message.stopReason === "aborted" || entry.message.stopReason === "error") return;
+		const { text, thinking } = extractAssistantContent(entry.message.content);
+		if (!text && !thinking) return;
 		return {
 			role: "assistant",
-			...(snapshot.text ? { text: snapshot.text } : {}),
-			...(snapshot.thinking ? { thinking: snapshot.thinking } : {}),
+			...(text ? { text } : {}),
+			...(thinking ? { thinking } : {}),
 		};
 	}
 	return undefined;
@@ -382,14 +393,41 @@ export function collectConversationTurns(
 	currentPrompt?: string,
 	liveAssistant?: Pick<AssistantReplySnapshot, "text" | "thinking">,
 ): TitleTurn[] {
-	const turns: TitleTurn[] = [];
+	const recent: TitleTurn[] = [];
 	const startIndex = getStartIndex(branch, options);
-	for (const entry of branch.slice(startIndex)) {
-		const turn = titleTurnFromEntry(entry);
+	let firstRecentIndex = branch.length;
+	for (let index = branch.length - 1; index >= startIndex && recent.length < RECENT_TITLE_TURN_LIMIT; index--) {
+		const entry = branch[index];
+		const turn = entry && titleTurnFromEntry(entry);
 		if (turn) {
-			turns.push(turn);
+			recent.push(turn);
+			firstRecentIndex = index;
 		}
 	}
+	const turns: TitleTurn[] = [];
+	let openingIndex = firstRecentIndex;
+	for (let index = startIndex; index < firstRecentIndex; index++) {
+		const entry = branch[index];
+		if (entry?.message?.role !== "user") continue;
+		const opening = titleTurnFromEntry(entry);
+		if (opening) {
+			turns.push(opening);
+			openingIndex = index;
+			break;
+		}
+	}
+	if (!recent.some(turn => turn.role === "user")) {
+		for (let index = firstRecentIndex - 1; index > openingIndex; index--) {
+			const entry = branch[index];
+			if (entry?.message?.role !== "user") continue;
+			const latest = titleTurnFromEntry(entry);
+			if (latest) {
+				turns.push(latest);
+				break;
+			}
+		}
+	}
+	turns.push(...recent.reverse());
 
 	if (currentPrompt) {
 		const text = cleanPromptText(currentPrompt);

@@ -62,7 +62,12 @@ function createBanner(
   }) : undefined;
 
   if (showMore) {
-    void listRecentSessions(ctx.cwd, ctx.sessionManager.getSessionId(), history.signal)
+    void listRecentSessions(ctx.cwd, ctx.sessionManager.getSessionId(), history.signal, (result) => {
+      if (history.signal.aborted) return;
+      sessions = result;
+      hovered = undefined;
+      tui.requestRender();
+    })
       .then((result) => {
         if (history.signal.aborted) return;
         sessions = result;

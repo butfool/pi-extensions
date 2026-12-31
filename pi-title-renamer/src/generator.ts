@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { Model } from "@earendil-works/pi-ai";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TitleRenamerConfig } from "./config.ts";
 import type { NamingContext } from "./context.ts";
@@ -34,14 +34,14 @@ export function parseModelSpec(model: string): ParsedModelSpec {
 	};
 }
 
-function formatModelName(model: Model<any>): string {
+function formatModelName(model: Model<Api>): string {
 	return `${model.provider}/${model.id}`;
 }
 
 function resolveModel(
 	ctx: ExtensionContext,
 	config: TitleRenamerConfig,
-): Model<any> {
+): Model<Api> {
 	const parsed = parseModelSpec(config.model);
 	if (parsed.kind === "inherit") {
 		if (!ctx.model) {
@@ -212,87 +212,44 @@ export function buildPrompt(input: NamingContext, config: TitleRenamerConfig): s
 	return lines.join("\n");
 }
 
-function createLinkedAbortController(parentSignal: AbortSignal | undefined): {
-	controller: AbortController;
-	dispose: () => void;
-} {
-	const controller = new AbortController();
-	const abort = () => controller.abort();
-	if (parentSignal?.aborted) {
-		abort();
-	} else {
-		parentSignal?.addEventListener("abort", abort, { once: true });
-	}
-
-	return {
-		controller,
-		dispose: () => parentSignal?.removeEventListener("abort", abort),
-	};
-}
-
 export async function generateTitle(
 	ctx: ExtensionContext,
 	config: TitleRenamerConfig,
 	input: NamingContext,
+	parentSignal: AbortSignal | undefined = ctx.signal,
 ): Promise<GeneratedTitle> {
 	const model = resolveModel(ctx, config);
-	// Read the signal before the first await. The automatic rename starts just
-	// before the agent run does, and `ctx.signal` is still undefined then; reading
-	// it later would adopt the run's signal and tie a title call that is meant to
-	// outlive the run to the run's abort.
-	const signal = ctx.signal;
-	const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
-	if (!auth.ok) {
-		throw new Error(auth.error);
-	}
-	if (!auth.apiKey) {
-		throw new Error(
-			`No API key available for title-renamer model ${formatModelName(model)}.`,
-		);
-	}
+	parentSignal?.throwIfAborted();
+	const deadline = new AbortController();
+	const signal = parentSignal ? AbortSignal.any([parentSignal, deadline.signal]) : deadline.signal;
+	const { promise: aborted, reject } = Promise.withResolvers<never>();
+	const onAbort = () => reject(signal.reason);
+	signal.addEventListener("abort", onAbort, { once: true });
+	const timeout = setTimeout(() => {
+		deadline.abort(new Error(`Title generation timed out after ${config.generation.timeoutMs}ms.`));
+	}, config.generation.timeoutMs);
+	timeout.unref();
 
-	const { complete } = await import("@earendil-works/pi-ai");
-	const { controller, dispose } = createLinkedAbortController(signal);
-	let timeout: ReturnType<typeof setTimeout> | undefined;
-	const timeoutPromise = new Promise<never>((_resolve, reject) => {
-		timeout = setTimeout(() => {
-			controller.abort();
-			reject(
-				new Error(
-					`Title generation timed out after ${config.generation.timeoutMs}ms.`,
-				),
-			);
-		}, config.generation.timeoutMs);
-		(timeout as { unref?: () => void }).unref?.();
+	const request = async () => ctx.modelRegistry.streamSimple(
+		model,
+		{
+			messages: [{
+				role: "user",
+				content: [{ type: "text", text: buildPrompt(input, config) }],
+				timestamp: Date.now(),
+			}],
+		},
+		{ signal, cacheRetention: "none", maxTokens: 128 },
+	).result();
+	const response = await Promise.race([request(), aborted]).finally(() => {
+		clearTimeout(timeout);
+		signal.removeEventListener("abort", onAbort);
 	});
 
-	const response = await Promise.race([
-		complete(
-			model,
-			{
-				messages: [
-					{
-						role: "user" as const,
-						content: [
-							{ type: "text" as const, text: buildPrompt(input, config) },
-						],
-						timestamp: Date.now(),
-					},
-				],
-			},
-			{
-				apiKey: auth.apiKey,
-				headers: auth.headers,
-				signal: controller.signal,
-			},
-		),
-		timeoutPromise,
-	]).finally(() => {
-		if (timeout) {
-			clearTimeout(timeout);
-		}
-		dispose();
-	});
+	signal.throwIfAborted();
+	if (response.stopReason === "error" || response.stopReason === "aborted") {
+		throw new Error(response.errorMessage ?? `Title generation ${response.stopReason}.`);
+	}
 
 	const text = response.content
 		.filter(

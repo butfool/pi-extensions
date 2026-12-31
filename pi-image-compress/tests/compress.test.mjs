@@ -69,7 +69,7 @@ test("tool_result hook rewrites the payload, caption, and format line", async ()
   const caption = output.content.find((block) => block.type === "text" && block.text.startsWith("[Image: original"));
   assert.match(
     caption.text,
-    /^\[Image: original 2400x1600, displayed at 1536x1024\. Multiply coordinates by 1\.56 to map to original image\.\]$/,
+    /^\[Image: original 2400x1600, displayed at 1536x1024\. Multiply coordinates by 1\.5625 to map to original image\.\]$/,
   );
 
   const readLine = output.content.find((block) => block.type === "text" && block.text.startsWith("Read image file"));
@@ -108,4 +108,88 @@ test("input hook keeps small images untouched", async () => {
   });
 
   assert.deepEqual(output, { action: "continue" });
+});
+
+async function orientedJpeg(width, height, orientation) {
+  const png = await screenshot(width, height);
+  return sharp(png).jpeg({ quality: 90 }).withMetadata({ orientation }).toBuffer();
+}
+
+test("EXIF orientation uses the displayed size for scaling and coordinates", async () => {
+  for (const orientation of [5, 6, 7, 8]) {
+    const jpeg = await orientedJpeg(1600, 2400, orientation);
+    const result = await compressImage({
+      type: "image",
+      data: jpeg.toString("base64"),
+      mimeType: "image/jpeg",
+    });
+
+    assert.ok(result, `orientation ${orientation} should be recompressed`);
+    assert.deepEqual(result.scaledDownFrom, { width: 2400, height: 1600 });
+    assert.equal(result.width, 1536);
+    assert.equal(result.height, 1024);
+
+    const meta = await sharp(Buffer.from(result.block.data, "base64")).metadata();
+    assert.equal(meta.width, 1536);
+    assert.equal(meta.height, 1024);
+  }
+});
+
+test("animated images keep separate frames, durations, and frame dimensions", async () => {
+  const width = 1800;
+  const height = 80;
+  const frameBytes = width * height * 3;
+  const pixels = Buffer.alloc(frameBytes * 2);
+  pixels.subarray(0, frameBytes).fill(Buffer.from([255, 0, 0]));
+  pixels.subarray(frameBytes).fill(Buffer.from([0, 0, 255]));
+  const gif = await sharp(pixels, { raw: { width, height: height * 2, channels: 3, pageHeight: height } })
+    .gif({ delay: [70, 110], loop: 2 }).toBuffer();
+
+  const result = await compressImage({ type: "image", mimeType: "image/gif", data: gif.toString("base64") });
+  assert.ok(result);
+  const output = await sharp(Buffer.from(result.block.data, "base64"), { animated: true }).metadata();
+  assert.equal(output.pages, 2);
+  assert.deepEqual(output.delay, [70, 110]);
+  assert.equal(output.loop, 2);
+  assert.equal(result.height, output.pageHeight);
+  assert.deepEqual(result.scaledDownFrom, { width, height });
+});
+
+test("tool_result hook keeps and rewrites structuredContent for codemode", async () => {
+  const handlers = loadHandlers();
+  const png = await screenshot(2400, 1600);
+  const data = png.toString("base64");
+
+  const output = await handlers.get("tool_result")({
+    content: [
+      { type: "image", data, mimeType: "image/png" },
+      { type: "text", text: "Read image file [image/png]" },
+    ],
+    structuredContent: {
+      type: "image",
+      data,
+      mimeType: "image/png",
+      note: "Read image file [image/png]",
+    },
+  });
+
+  assert.ok(output, "expected the hook to return new content");
+  assert.equal(output.structuredContent.type, "image");
+  assert.equal(output.structuredContent.mimeType, "image/webp");
+  assert.equal(output.structuredContent.note, "Read image file [image/webp]");
+  assert.equal(output.structuredContent.data, output.content.find((block) => block.type === "image").data);
+  assert.ok(output.structuredContent.data.length <= MAX_BASE64_BYTES);
+});
+
+test("tool_result hook returns structuredContent even when only content images change", async () => {
+  const handlers = loadHandlers();
+  const png = await screenshot(2400, 1600);
+
+  const output = await handlers.get("tool_result")({
+    content: [{ type: "image", data: png.toString("base64"), mimeType: "image/png" }],
+    structuredContent: { path: "shot.png" },
+  });
+
+  assert.deepEqual(output.structuredContent, { path: "shot.png" });
+  assert.equal(output.content[0].mimeType, "image/webp");
 });

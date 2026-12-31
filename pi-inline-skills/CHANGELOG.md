@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.0.3] - 2026-12-31
+
+- Deliver skill blocks and the prompt as a single message during streaming and idle submissions.
+- Run Tab completion for inline slash markers and preserve other completion triggers.
+- Check only referenced skill files on submission and cooperate with pi-skill-arguments in either load order.
+
 ## [1.0.2] - 2026-12-02
 
 - A skill whose directory is removed after Pi listed it, as an `spm` sync does, is no longer expanded from the missing file. Its marker stays literal text until Pi reloads resources, and the completion list stops offering it.
